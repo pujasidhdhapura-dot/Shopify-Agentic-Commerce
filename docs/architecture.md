@@ -23,19 +23,27 @@ changed afterwards. See
 ## React Router frontend vs. backend services
 
 ```
-Browser (Shopify admin iframe)            App server (Node, React Router)
-──────────────────────────────            ─────────────────────────────────────────
-app/routes/app._index.tsx  ──renders──▶  ChatPanel (client component)
-ChatPanel ──fetch POST /api/chat──────▶  app/routes/api.chat.ts
-                                            ├─ zod validation
-                                            ├─ lib/session.server.ts (anon session id)
+Storefront (shopper's browser)                 App server (Node, React Router)
+──────────────────────────────                 ─────────────────────────────────────────
+App embed "Shopping assistant"
+  extensions/agent-chat (vanilla JS)
+  └─ POST /apps/agent/chat ──Shopify app proxy (signs request)──▶ routes/proxy.chat.ts
+                                                  └─ authenticate.public.appProxy
+Shopify admin iframe                                    │
+  app._index.tsx → ChatPanel                            │
+  └─ POST /api/chat (App Bridge session token) ─▶ routes/api.chat.ts
+                                                  └─ authenticate.admin
+                                                        ▼
+                                          lib/chat-handler.server.ts
+                                            ├─ zod validation, rate limit
                                             └─ lib/agent-orchestrator.server.ts
-                                                  └─ services/*.server.ts (Phase 2+)
-                                                        └─ ucp-client / ucp-token
-                                                             └─▶ Shopify UCP / MCP
+                                                  ├─ lib/llm.server.ts ──▶ OpenAI-compatible LLM (optional)
+                                                  └─ services/catalog, ask
+                                                        └─ services/ucp-client.server.ts
+                                                              └─▶ https://{shop}/api/ucp/mcp
 
-Shopify ──webhook──▶  app/routes/api.webhooks.orders.ts (HMAC-verified)
-UCP businesses ──GET──▶ app/routes/api.ucp.agent-profile.ts (placeholder)
+Shopify (UCP negotiation) ──GET──▶ routes/api.ucp.agent-profile.ts
+Shopify ──webhook──▶ routes/api.webhooks.orders.ts (HMAC-verified, not subscribed)
 ```
 
 - **Frontend**: `app/routes/app*.tsx` and `app/components/`. These render in the
@@ -44,28 +52,35 @@ UCP businesses ──GET──▶ app/routes/api.ucp.agent-profile.ts (placehold
   bundle. All credentials, UCP calls and logging happen here.
 - **Resource routes** (`api.*.ts`): JSON endpoints with no UI.
 
-| Path                         | File                              | Phase 1 behaviour                                                 |
-| ---------------------------- | --------------------------------- | ----------------------------------------------------------------- |
-| `POST /api/chat`             | `routes/api.chat.ts`              | Validates `{ message }`, returns `not_implemented`                |
-| `GET /api/ucp/agent-profile` | `routes/api.ucp.agent-profile.ts` | 501 `not_configured`                                              |
-| `POST /api/webhooks/orders`  | `routes/api.webhooks.orders.ts`   | HMAC-verified via `authenticate.webhook`, then 200, no processing |
+| Path                                         | File                              | Behaviour                                                         |
+| -------------------------------------------- | --------------------------------- | ----------------------------------------------------------------- |
+| `POST /api/chat`                             | `routes/api.chat.ts`              | Admin test panel; `authenticate.admin`; agent reply + products    |
+| `POST /apps/agent/chat` → `POST /proxy/chat` | `routes/proxy.chat.ts`            | Storefront widget; `authenticate.public.appProxy`; same handler   |
+| `GET /api/ucp/agent-profile`                 | `routes/api.ucp.agent-profile.ts` | Public UCP 2026-08-25 agent profile                               |
+| `POST /api/webhooks/orders`                  | `routes/api.webhooks.orders.ts`   | HMAC-verified via `authenticate.webhook`, then 200, no processing |
 
-## Planned UCP / MCP integration
+Chat request: `{ message, sessionId?, history? }`. App proxies strip cookies,
+so the widget keeps the anonymous session ID and the last 10 messages in
+`sessionStorage` and sends them each time. Reply:
+`{ status: "ok", mode: "llm" | "search_only", message, products, sessionId }`.
 
-The integration follows Shopify's agent documentation:
+## UCP / MCP integration
 
-- **Authentication**: client credentials from the Dev Dashboard (Catalogs
-  section) are exchanged for a short-lived bearer token
-  ([Authenticate your agent](https://shopify.dev/docs/agents/get-started/authentication)).
-  This goes in `services/ucp-token.server.ts`.
-- **Agent profile**: a JSON document hosted at a public HTTPS URL. Its URL is
-  sent with requests so the merchant can negotiate capabilities
-  ([Agent profiles](https://shopify.dev/docs/agents/profiles)). The profile is
-  generated with the UCP CLI, not written by hand.
-- **Tool calls**: `services/ucp-client.server.ts` calls only tools the merchant
-  advertises, and builds payloads from the merchant's live input schema.
-  No tool names or endpoint paths are hardcoded until they come from the
-  official docs or from `ucp discover` output.
+- **Endpoint:** the store's own `https://{shop}/api/ucp/mcp` (Storefront
+  Catalog MCP + Ask MCP). Recommended by Shopify Support for a single-store
+  assistant embedded in the merchant's theme. Shop MCP isn't used: dev stores
+  aren't in Shopify Catalog.
+- **Agent profile:** `app/lib/ucp-profile.server.ts`, served publicly. Its URL
+  goes in `meta.ucp-agent.profile` on every call; Shopify intersects it with
+  the store's `/.well-known/ucp` and exposes tools for the overlap.
+- **Tier:** Anonymous (unsigned). Catalog, cart and ask only. The Signed tier
+  needs an ECDSA P-256 key in the profile and RFC 9421 request signatures;
+  the Token tier needs Dev Dashboard credentials. Neither is needed yet.
+- **LLM:** optional, any OpenAI-compatible API. Tool results go back to the
+  model as compact JSON, and the system prompt treats them as data, not
+  instructions. At most 4 tool rounds and 3 calls per round.
+
+See [ucp-setup.md](ucp-setup.md) for setup and verification.
 
 ## Security rules
 
@@ -86,17 +101,23 @@ The integration follows Shopify's agent documentation:
    which verifies the HMAC signature against the app's client secret.
 6. **No buyer authentication yet.** The anonymous session ID carries no
    authority and must not be linked to buyer identity or payment data.
+7. **Authenticate every chat request.** The admin route requires a valid
+   session token; the storefront route requires a valid app proxy signature,
+   and only then trusts the `shop` parameter. Neither route changes store
+   data. Both are rate limited per client.
+8. **Untrusted text stays text.** The widget renders replies with
+   `textContent`, never `innerHTML`, and only links http(s) URLs.
 
 ## Planned phases
 
-| Phase        | Scope                                                                                | Main files                                                    |
-| ------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| 1 (done)     | Foundation: app scaffold, env, logger, session, placeholder routes, tests, docs      | `lib/*`, `routes/api.*`                                       |
-| 2            | Catalog discovery: UCP token, client, agent profile, product search                  | `ucp-token`, `ucp-client`, `catalog`, `api.ucp.agent-profile` |
-| 3            | Cart creation and updates                                                            | `cart.server.ts`                                              |
-| 4            | Checkout creation and handoff to Shopify checkout, after explicit buyer confirmation | `checkout.server.ts`                                          |
-| 5            | Order tracking (UCP order status and order webhooks)                                 | `order.server.ts`, `api.webhooks.orders.ts`                   |
-| 6 (optional) | Direct checkout, only if the merchant supports it and it is explicitly enabled       | `checkout.server.ts`, env flag                                |
+| Phase        | Scope                                                                                | Main files                                                                   |
+| ------------ | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| 1 (done)     | Foundation: app scaffold, env, logger, session, placeholder routes, tests, docs      | `lib/*`, `routes/api.*`                                                      |
+| 2 (done)     | UCP client, agent profile, catalog search, Ask, LLM loop, app proxy, storefront chat | `ucp-client`, `catalog`, `ask`, `llm`, `proxy.chat`, `extensions/agent-chat` |
+| 3            | Cart creation and updates (Cart MCP), checkout link hand-off                         | `cart.server.ts`                                                             |
+| 4            | Checkout MCP, after explicit buyer confirmation (needs Signed or Token tier)         | `checkout.server.ts`                                                         |
+| 5            | Order tracking (UCP order status and order webhooks)                                 | `order.server.ts`, `api.webhooks.orders.ts`                                  |
+| 6 (optional) | Direct checkout, only if the merchant supports it and it is explicitly enabled       | `checkout.server.ts`, env flag                                               |
 
 ### Before order webhooks can be subscribed (Phase 5)
 

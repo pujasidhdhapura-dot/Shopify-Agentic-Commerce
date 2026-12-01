@@ -11,11 +11,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 export default function Index() {
   return (
     <s-page heading="Agentic Commerce Agent">
-      <s-section heading="Agent chat (Phase 1 placeholder)">
+      <s-section heading="Agent chat (staff test panel)">
         <s-paragraph>
-          The chat is wired to <code>/api/chat</code>, which validates input and
-          returns a placeholder reply. Catalog search, cart, checkout, and order
-          tracking are added in later phases.
+          Test the shopping agent here. It searches this store&apos;s catalog
+          and answers store questions through the store&apos;s UCP endpoint.
+          Shoppers use the same agent through the storefront chat bubble: enable
+          it in the theme editor under App embeds.
         </s-paragraph>
         <ChatPanel />
       </s-section>
@@ -23,7 +24,9 @@ export default function Index() {
       <s-section slot="aside" heading="Phase status">
         <s-unordered-list>
           <s-list-item>Phase 1: foundation — done</s-list-item>
-          <s-list-item>Phase 2: catalog discovery — not started</s-list-item>
+          <s-list-item>
+            Phase 2: AI catalog search + storefront chat — done
+          </s-list-item>
           <s-list-item>Phase 3: cart — not started</s-list-item>
           <s-list-item>Phase 4: checkout handoff — not started</s-list-item>
           <s-list-item>Phase 5: order tracking — not started</s-list-item>

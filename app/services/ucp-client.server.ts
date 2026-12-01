@@ -1,41 +1,216 @@
 /**
- * UCP / MCP client (PLACEHOLDER — Phase 2).
+ * Minimal client for a store's UCP MCP endpoint: `https://{shop}/api/ucp/mcp`.
  *
- * Planned behaviour:
- *   - Authenticate with a bearer token from `ucp-token.server.ts`.
- *   - Send the agent profile URL (env: UCP_AGENT_PROFILE_URL) on every request
- *     that requires capability negotiation, as described in
- *     https://shopify.dev/docs/agents/profiles.
- *   - Call only tools that the merchant advertises (discover first) and use
- *     the merchant's live input schema for payloads.
+ * - Plain JSON-RPC 2.0 over HTTPS (`tools/call`), one request per tool call.
+ * - Sends this agent's profile URL in `meta.ucp-agent.profile` on every call,
+ *   as Shopify requires for capability negotiation.
+ * - Unsigned, unauthenticated requests (Anonymous tier). Enough for catalog,
+ *   cart and ask; not for checkout or orders.
+ * - Rate limits aren't published: on HTTP 429 we honour `Retry-After` once if
+ *   the wait is short, otherwise we fail with UcpRateLimitedError.
  *
- * TODO(phase 2): implement against Shopify's documented MCP endpoints. Do not
- * hardcode endpoint paths or tool names here until they are taken from the
- * official docs / `ucp discover` output.
+ * Docs: https://shopify.dev/docs/agents/catalog/storefront-catalog,
+ * https://shopify.dev/docs/agents/profiles/auth-and-rate-limiting
  */
-import { NotImplementedError } from "../lib/errors.server";
-import type { UcpTokenProvider } from "./ucp-token.server";
+import { randomUUID } from "node:crypto";
+import { logger } from "../lib/logger.server";
+
+export type FetchLike = typeof fetch;
 
 export interface UcpClientConfig {
+  /** `{shop}.myshopify.com` (or custom domain), without protocol. */
+  shopDomain: string;
   agentProfileUrl: string;
-  tokenProvider: UcpTokenProvider;
-}
-
-/** Raw tool invocation. Argument and result shapes are defined by the merchant's schema. */
-export interface UcpToolCall {
-  /** Tool name exactly as advertised by the merchant (never hardcoded). */
-  tool: string;
-  arguments: Record<string, unknown>;
+  timeoutMs?: number;
+  /** Longest Retry-After we'll wait inline before giving up. */
+  maxRetryAfterMs?: number;
+  fetch?: FetchLike;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface UcpClient {
-  callTool(call: UcpToolCall): Promise<unknown>;
+  /**
+   * Calls a tool and returns `result.structuredContent`. `meta.ucp-agent` is
+   * added automatically; pass only the tool's own arguments.
+   */
+  callTool<T = unknown>(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<T>;
 }
 
-export function createUcpClient(_config: UcpClientConfig): UcpClient {
+export class UcpError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UcpError";
+  }
+}
+
+/** Network failure, timeout, or a non-2xx HTTP status. */
+export class UcpHttpError extends UcpError {
+  readonly status: number | undefined;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "UcpHttpError";
+    this.status = status;
+  }
+}
+
+export class UcpRateLimitedError extends UcpError {
+  readonly retryAfterMs: number | undefined;
+  constructor(retryAfterMs: number | undefined) {
+    super("The store is rate limiting requests. Try again shortly.");
+    this.name = "UcpRateLimitedError";
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** JSON-RPC error, or a tool result flagged `isError`. */
+export class UcpToolError extends UcpError {
+  readonly tool: string;
+  readonly code: number | undefined;
+  constructor(tool: string, message: string, code?: number) {
+    super(`${tool}: ${message}`);
+    this.name = "UcpToolError";
+    this.tool = tool;
+    this.code = code;
+  }
+}
+
+const SHOP_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i;
+
+/** Parses Retry-After (seconds or HTTP date) into milliseconds. */
+export function parseRetryAfter(
+  value: string | null,
+  now: number = Date.now(),
+): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(value);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - now);
+}
+
+interface JsonRpcResponse {
+  result?: {
+    structuredContent?: unknown;
+    isError?: boolean;
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  error?: { code?: number; message?: string; data?: unknown };
+}
+
+export function createUcpClient(config: UcpClientConfig): UcpClient {
+  if (!SHOP_DOMAIN_PATTERN.test(config.shopDomain)) {
+    throw new UcpError("shopDomain must be a bare domain without protocol");
+  }
+  const endpoint = `https://${config.shopDomain}/api/ucp/mcp`;
+  const doFetch = config.fetch ?? fetch;
+  const timeoutMs = config.timeoutMs ?? 10_000;
+  const maxRetryAfterMs = config.maxRetryAfterMs ?? 5_000;
+  const sleep =
+    config.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  async function post(tool: string, body: string): Promise<Response> {
+    try {
+      return await doFetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body,
+        // A redirect here usually means the storefront is unreachable
+        // (e.g. a password page); surface it instead of following it.
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const timedOut =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new UcpHttpError(
+        timedOut
+          ? `${tool}: the store did not respond within ${timeoutMs} ms`
+          : `${tool}: could not reach the store`,
+      );
+    }
+  }
+
   return {
-    async callTool() {
-      throw new NotImplementedError("ucp.client.callTool", "Phase 2");
+    async callTool<T>(name: string, args: Record<string, unknown>) {
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: randomUUID(),
+        method: "tools/call",
+        params: {
+          name,
+          arguments: {
+            ...args,
+            meta: { "ucp-agent": { profile: config.agentProfileUrl } },
+          },
+        },
+      });
+
+      const started = Date.now();
+      let response = await post(name, body);
+
+      if (response.status === 429) {
+        const retryAfterMs = parseRetryAfter(
+          response.headers.get("Retry-After"),
+        );
+        if (retryAfterMs === undefined || retryAfterMs > maxRetryAfterMs) {
+          throw new UcpRateLimitedError(retryAfterMs);
+        }
+        logger.warn("ucp.rate_limited.retrying", { tool: name, retryAfterMs });
+        await sleep(retryAfterMs);
+        response = await post(name, body);
+        if (response.status === 429) {
+          throw new UcpRateLimitedError(
+            parseRetryAfter(response.headers.get("Retry-After")),
+          );
+        }
+      }
+
+      if (!response.ok) {
+        throw new UcpHttpError(
+          `${name}: the store returned HTTP ${response.status}`,
+          response.status,
+        );
+      }
+
+      let payload: JsonRpcResponse;
+      try {
+        payload = (await response.json()) as JsonRpcResponse;
+      } catch {
+        throw new UcpHttpError(`${name}: the store returned invalid JSON`);
+      }
+
+      logger.debug("ucp.tool.called", {
+        shop: config.shopDomain,
+        tool: name,
+        durationMs: Date.now() - started,
+      });
+
+      if (payload.error) {
+        const detail =
+          typeof payload.error.data === "string"
+            ? `${payload.error.message ?? "error"} (${payload.error.data})`
+            : (payload.error.message ?? "unknown error");
+        throw new UcpToolError(name, detail, payload.error.code);
+      }
+
+      const result = payload.result;
+      if (!result) {
+        throw new UcpToolError(name, "response had no result");
+      }
+      if (result.isError) {
+        const text = result.content?.find((c) => c.type === "text")?.text;
+        throw new UcpToolError(name, text ?? "the tool reported an error");
+      }
+      return result.structuredContent as T;
     },
   };
 }

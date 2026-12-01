@@ -1,7 +1,8 @@
 # Agentic Commerce Agent
 
-A private **custom Shopify app** and agent backend for a development store. It
-is the foundation for an AI shopping agent that will eventually:
+A private **custom Shopify app** and agent backend for a development store: an
+AI shopping assistant that lives on the storefront as a chat bubble. The
+roadmap:
 
 1. Search the dev store catalog.
 2. Build and update a cart.
@@ -9,8 +10,11 @@ is the foundation for an AI shopping agent that will eventually:
 4. Hand the buyer to Shopify checkout to approve payment.
 5. Track order status after purchase.
 
-**Current status: Phase 1 (foundation).** None of the commerce steps above are
-implemented yet. See [What's implemented](#whats-implemented-phase-1) and
+**Current status: Phase 2 done (step 1).** Shoppers chat with the assistant on
+the storefront; it searches the catalog and answers store questions (shipping,
+returns) through the store's own UCP endpoint, optionally driven by a free
+AI model. Carts, checkout and orders come next. See
+[What's implemented](#whats-implemented) and
 [What's deferred](#whats-intentionally-deferred).
 
 Built on Shopify's React Router app template (`@shopify/shopify-app-react-router`)
@@ -34,7 +38,7 @@ for details.
 | Node.js                                                         | ≥ 22.12 (`package.json` engines). UCP CLI needs ≥ 22.19 | `node -v`         |
 | npm                                                             | bundled with Node                                       | `npm -v`          |
 | Shopify CLI                                                     | 3.x                                                     | `shopify version` |
-| UCP CLI (Phase 2+)                                              | latest                                                  | `ucp --version`   |
+| UCP CLI (optional, for manual checks)                           | latest                                                  | `ucp --version`   |
 | Shopify Partner / Dev Dashboard account and a development store |                                                         |                   |
 
 Install the Shopify CLI if it's missing: `npm install -g @shopify/cli@latest`.
@@ -46,7 +50,7 @@ git clone https://github.com/pujasidhdhapura-dot/Shopify-Agentic-Commerce.git
 cd Shopify-Agentic-Commerce
 git checkout agentic_commerce_development
 npm install
-cp .env.example .env        # optional in Phase 1; never commit .env
+cp .env.example .env        # optional (AI model settings); never commit .env
 ```
 
 The app's `client_id` is already in `shopify.app.toml`. To link a different
@@ -114,65 +118,88 @@ shopify app dev --tunnel-url https://<your-ngrok-domain>:3000
 | `npm run build`     | Production build                      |
 | `npm run verify`    | typecheck → lint → test → build       |
 
-## Adding UCP credentials later
+## Try the agent (Phase 2)
 
-Follow [docs/ucp-setup.md](docs/ucp-setup.md). In short:
+1. Start the app (`npm run dev`, or the ngrok variant above). After this
+   phase's config changes, approve the updated scopes (`write_app_proxy`)
+   when the admin asks.
+2. **Admin test panel:** open the app in the admin and chat, e.g. "show me
+   snowboards under 1000". The panel shows whether it ran in AI or
+   search-only mode.
+3. **Storefront:** Online Store → Themes → Customize → **App embeds** →
+   turn on **Shopping assistant** → Save. Open the storefront (enter the
+   store password) and use the chat bubble.
+4. **Optional AI model:** set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` in
+   `.env` (see [docs/ucp-setup.md](docs/ucp-setup.md#ai-model-free-options)),
+   then restart `npm run dev`. Without them, the agent searches with the
+   shopper's words as typed.
+5. **Store answers:** add facts under Sales channels → Agentic → Sources →
+   Knowledge Base so questions like "what's your return policy?" have
+   answers.
 
-1. `npm install -g @shopify/ucp-cli`, then `ucp doctor`.
-2. Create the agent profile with `ucp profile init --name agent` and host it at
-   a public HTTPS URL.
-3. Get the Catalog API client ID and secret from the Dev Dashboard (Catalogs).
-4. Fill `UCP_AGENT_PROFILE_URL`, `UCP_CLIENT_ID`, `UCP_CLIENT_SECRET` and
-   `UCP_TOKEN_ENDPOINT` in `.env`.
+## What's implemented
 
-## What's implemented (Phase 1)
+Phase 2:
 
-- Shopify React Router custom app scaffold. The home page shows the agent chat
-  panel instead of the template's product-generation demo.
-- `app/lib/env.server.ts`: Zod env validation with actionable errors that
-  never include values. `ENABLE_DIRECT_CHECKOUT=true` is rejected.
-- `app/lib/logger.server.ts`: structured JSON logging with redaction of
-  secrets and buyer PII.
-- `app/lib/session.server.ts`: anonymous, stable session ID cookie. This is
-  not authentication.
-- `POST /api/chat`: Zod-validated `{ message }` that returns
-  `{ status: "not_implemented", ... }`.
-- `GET /api/ucp/agent-profile`: placeholder (`501 not_configured`).
-- `POST /api/webhooks/orders`: HMAC-verified via `authenticate.webhook`. Not
-  subscribed to any topic yet, and doesn't process anything.
-- `app/components/ChatPanel.tsx`: message list, input, submit, loading and
-  error states.
-- `app/services/*`: typed placeholders that throw `NotImplementedError`.
-- Unit tests for env, logger, agent profile, chat API and webhook auth.
+- `app/services/ucp-client.server.ts`: JSON-RPC client for
+  `https://{shop}/api/ucp/mcp`. Sends our agent profile on every call, uses
+  timeouts, honours `Retry-After` once on 429, and maps failures to typed
+  errors.
+- `app/services/catalog.server.ts` / `ask.server.ts`: `search_catalog`,
+  `get_product` and `ask_business`, mapped to the app's own types. Prices are
+  converted from minor units (`app/lib/money.server.ts`).
+- `app/lib/llm.server.ts`: provider-neutral OpenAI-compatible client
+  (Gemini, Groq, Ollama…). Switching provider is a `.env` change.
+- `app/lib/agent-orchestrator.server.ts`: bounded tool-calling loop
+  (`search_products`, `get_product_details`, `ask_store`), with search-only
+  mode when no model is configured or the model fails.
+- `GET /api/ucp/agent-profile`: our public UCP 2026-08-25 profile
+  (`app/lib/ucp-profile.server.ts`).
+- `POST /api/chat`: admin test panel, authenticated with
+  `authenticate.admin`.
+- `POST /apps/agent/chat` → `/proxy/chat`: storefront endpoint through the app
+  proxy, verified with `authenticate.public.appProxy`.
+- Both chat routes: Zod validation, per-client rate limiting (20 messages per
+  5 minutes), no message text in logs.
+- `extensions/agent-chat`: theme app extension (app embed) with a vanilla JS
+  chat bubble and product cards.
+
+From Phase 1: env validation, redacting logger, HMAC-verified
+`/api/webhooks/orders` (not subscribed yet), placeholder services for cart,
+checkout and orders.
 
 ## What's intentionally deferred
 
-- UCP token exchange, UCP/MCP client and a real agent profile (Phase 2).
-- Catalog search (Phase 2), cart (Phase 3), checkout creation and handoff
-  (Phase 4), order tracking and order webhook subscription (Phase 5).
-- Direct checkout (optional, later). Payments are always completed on Shopify
-  checkout.
-- LLM integration, buyer authentication, rate limiting on `/api/chat`.
-- PostgreSQL. SQLite stays for local development.
+- Cart (Phase 3): Cart MCP `create_cart` / `update_cart`, with the cart's
+  checkout link as the hand-off to Shopify checkout.
+- Checkout MCP and order tools need the Signed or Token tier; the Anonymous
+  tier doesn't include them. Order tracking (Phase 5) will use order webhooks
+  and Shopify's order status page unless we move to a higher tier.
+- Managing Knowledge Base facts from the app.
+- Direct (in-agent) checkout: needs Shopify's permission; payments always
+  complete on Shopify checkout.
+- PostgreSQL and a shared rate-limit store. SQLite and in-memory limits are
+  fine for a single dev server.
 
 ## Project layout
 
 ```
 app/
-├── routes/        app UI routes + api.* resource routes + template webhooks
-├── services/      UCP + commerce placeholders (*.server.ts)
-├── lib/           env, logger, session, orchestrator, errors (*.server.ts)
-└── components/    ChatPanel.tsx (client)
+├── routes/        app UI routes, api.* and proxy.* resource routes, webhooks
+├── services/      UCP client, catalog, ask; cart/checkout/order placeholders
+├── lib/           env, logger, LLM client, orchestrator, chat handler, money
+└── components/    ChatPanel.tsx (admin test panel, client)
+extensions/
+└── agent-chat/    theme app extension: storefront chat bubble (app embed)
 docs/              architecture.md, ucp-setup.md
-tests/             Vitest unit tests
+tests/             Vitest unit tests (no network)
 ```
 
 ## Template leftovers
 
-The template still includes demo configuration you may remove later:
-`app.additional.tsx`, the `webhooks.products.update` route, the
-`product-price-change` event subscription, the `demo_info` product metafield
-and the `example` metaobject in `shopify.app.toml`. Removing them changes the
-app configuration that `shopify app dev` syncs, so do it deliberately.
+Phase 2 removed the template's demo product webhook, `product-price-change`
+event subscription, `demo_info` metafield and `example` metaobject, and the
+`write_products` / `write_metaobject_definitions` scopes. `app.additional.tsx`
+remains.
 
 Template reference: <https://shopify.dev/docs/api/shopify-app-react-router>

@@ -1,23 +1,37 @@
 /**
- * Minimal chat UI that talks to POST /api/chat.
+ * Admin test panel for the agent: talks to POST /api/chat (App Bridge adds
+ * the session token to the request) and renders replies with product cards.
  *
- * Phase 1: renders whatever the placeholder API returns. No product search,
- * cart, checkout, or order logic lives here — that stays on the server.
- * Never put secrets or server-only imports in this file: it ships to the
- * browser.
+ * All commerce logic stays on the server. Never put secrets or server-only
+ * imports in this file: it ships to the browser.
  */
 import { useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+
+interface ProductCard {
+  id: string;
+  title: string;
+  url: string;
+  imageUrl: string | null;
+  imageAlt: string | null;
+  priceMin: { formatted: string } | null;
+  available: boolean;
+}
 
 export interface ChatMessage {
   id: string;
   role: "user" | "agent";
   text: string;
+  products?: ProductCard[];
 }
 
 interface ChatApiSuccess {
-  status: string;
+  status: "ok";
+  mode: "llm" | "search_only";
+  llmFailed?: boolean;
   message: string;
+  sessionId: string;
+  products: ProductCard[];
 }
 
 interface ChatApiError {
@@ -39,11 +53,18 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | undefined>();
+  const [mode, setMode] = useState<string | null>(null);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || isLoading) return;
+
+    const history = messages.slice(-10).map((m) => ({
+      role: m.role === "user" ? "user" : "assistant",
+      content: m.text,
+    }));
 
     setError(null);
     setIsLoading(true);
@@ -57,7 +78,7 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, sessionId, history }),
       });
       const body = (await response.json().catch(() => null)) as
         ChatApiSuccess | ChatApiError | null;
@@ -69,9 +90,16 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
       }
 
       const reply = body as ChatApiSuccess;
+      setSessionId(reply.sessionId);
+      setMode(reply.llmFailed ? "llm_failed" : reply.mode);
       setMessages((current) => [
         ...current,
-        { id: nextId(), role: "agent", text: reply.message },
+        {
+          id: nextId(),
+          role: "agent",
+          text: reply.message,
+          products: reply.products,
+        },
       ]);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Request failed.");
@@ -98,11 +126,47 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
               >
                 <strong>{message.role === "user" ? "You" : "Agent"}:</strong>{" "}
                 {message.text}
+                {message.products && message.products.length > 0 && (
+                  <div style={styles.cards}>
+                    {message.products.map((product) => (
+                      <a
+                        key={product.id}
+                        href={product.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={styles.card}
+                      >
+                        {product.imageUrl && (
+                          <img
+                            src={product.imageUrl}
+                            alt={product.imageAlt ?? ""}
+                            style={styles.cardImage}
+                          />
+                        )}
+                        <span style={styles.cardTitle}>{product.title}</span>
+                        <span>
+                          {product.priceMin?.formatted ?? ""}
+                          {!product.available && " · Sold out"}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
         )}
         {isLoading && <p style={styles.status}>Agent is thinking…</p>}
+        {mode && (
+          <p style={styles.status}>
+            Mode:{" "}
+            {mode === "llm"
+              ? "AI model"
+              : mode === "llm_failed"
+                ? "search only: the AI model call failed for this message (see agent.llm.failed_falling_back in the server log)"
+                : "search only (set LLM_* in .env to enable the AI model)"}
+          </p>
+        )}
       </div>
 
       {error && (
@@ -152,6 +216,30 @@ const styles = {
   },
   ul: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 8 },
   bubble: { padding: "8px 12px", borderRadius: 8, maxWidth: "85%" },
+  cards: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+    gap: 8,
+    marginTop: 8,
+  },
+  card: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4,
+    padding: 8,
+    border: "1px solid #e1e3e5",
+    borderRadius: 8,
+    color: "inherit",
+    textDecoration: "none",
+    background: "#ffffff",
+  },
+  cardImage: {
+    width: "100%",
+    aspectRatio: "1 / 1",
+    objectFit: "cover",
+    borderRadius: 6,
+  },
+  cardTitle: { fontWeight: 600 },
   user: { background: "#e3f1df", justifySelf: "end" },
   agent: { background: "#ffffff", border: "1px solid #e1e3e5" },
   empty: { color: "#6d7175", margin: 0 },

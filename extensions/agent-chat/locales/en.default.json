@@ -1,0 +1,11 @@
+{
+  "agent_chat": {
+    "placeholder": "Ask about products, shipping or returns…",
+    "send": "Send",
+    "open": "Open shopping assistant",
+    "close": "Close shopping assistant",
+    "thinking": "Thinking…",
+    "error": "Sorry, something went wrong. Please try again.",
+    "sold_out": "Sold out"
+  }
+}

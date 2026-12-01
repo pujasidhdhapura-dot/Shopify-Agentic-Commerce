@@ -7,9 +7,9 @@
  * - Error messages name the variables that are wrong and why, but NEVER
  *   include their values.
  *
- * Phase 1 only requires the variables the Shopify React Router template
- * needs. The UCP variables are optional until the UCP phases are implemented;
- * when present they are still validated for shape.
+ * Only the variables the Shopify React Router template needs are required.
+ * The agent works without an LLM (it then searches with the buyer's message
+ * as-is), so the LLM_* variables are optional but must be set together.
  */
 import { z } from "zod";
 
@@ -74,12 +74,30 @@ export const envSchema = z
       z.enum(["debug", "info", "warn", "error"]).optional(),
     ),
 
-    // --- UCP (Phase 2+; optional in Phase 1) ---
+    // --- UCP (store's own /api/ucp/mcp endpoint) ---
+    // Public HTTPS URL of this agent's UCP profile. Defaults to the profile
+    // this app serves at `${SHOPIFY_APP_URL}/api/ucp/agent-profile`.
     UCP_AGENT_PROFILE_URL: optionalHttpsUrl,
-    UCP_CLIENT_ID: optionalString,
-    UCP_CLIENT_SECRET: optionalString,
-    UCP_TOKEN_ENDPOINT: optionalHttpsUrl,
+    UCP_REQUEST_TIMEOUT_MS: z.preprocess(
+      emptyToUndefined,
+      z.coerce
+        .number({ invalid_type_error: "must be a number" })
+        .int("must be a whole number")
+        .min(1000, "must be at least 1000")
+        .max(60000, "must be at most 60000")
+        .default(10000),
+    ),
     ENABLE_DIRECT_CHECKOUT: booleanFlag,
+
+    // --- LLM (any OpenAI-compatible chat completions API) ---
+    // e.g. Gemini: https://generativelanguage.googleapis.com/v1beta/openai
+    //      Ollama: http://localhost:11434/v1
+    LLM_BASE_URL: z.preprocess(
+      emptyToUndefined,
+      z.string().url("must be a valid URL").optional(),
+    ),
+    LLM_API_KEY: optionalString,
+    LLM_MODEL: optionalString,
 
     // Shopify signs webhooks with the app's client secret (SHOPIFY_API_SECRET),
     // and `authenticate.webhook` uses that. This is reserved for non-Shopify
@@ -96,17 +114,36 @@ export const envSchema = z
       });
     }
 
-    const ucpCredentials = [env.UCP_CLIENT_ID, env.UCP_CLIENT_SECRET];
-    const providedCount = ucpCredentials.filter(Boolean).length;
-    if (providedCount === 1) {
+    // LLM_API_KEY stays optional: local servers such as Ollama need none.
+    if (Boolean(env.LLM_BASE_URL) !== Boolean(env.LLM_MODEL)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: [env.UCP_CLIENT_ID ? "UCP_CLIENT_SECRET" : "UCP_CLIENT_ID"],
+        path: [env.LLM_BASE_URL ? "LLM_MODEL" : "LLM_BASE_URL"],
         message:
-          "is required when the other UCP client credential is set (set both or neither)",
+          "is required when the other LLM setting is set (set LLM_BASE_URL and LLM_MODEL together, or neither)",
+      });
+    }
+    if (
+      env.LLM_BASE_URL &&
+      !env.LLM_BASE_URL.startsWith("https://") &&
+      !isLocalhostUrl(env.LLM_BASE_URL)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["LLM_BASE_URL"],
+        message: "must use https:// (http:// is allowed only for localhost)",
       });
     }
   });
+
+function isLocalhostUrl(value: string): boolean {
+  try {
+    const { hostname } = new URL(value);
+    return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  } catch {
+    return false;
+  }
+}
 
 export type Env = z.infer<typeof envSchema>;
 
@@ -157,12 +194,13 @@ export function resetEnvCache(): void {
   cachedEnv = undefined;
 }
 
-/** True once all variables needed for UCP calls are present. */
-export function isUcpConfigured(env: Env): boolean {
-  return Boolean(
-    env.UCP_AGENT_PROFILE_URL &&
-    env.UCP_CLIENT_ID &&
-    env.UCP_CLIENT_SECRET &&
-    env.UCP_TOKEN_ENDPOINT,
-  );
+/** True when an LLM is configured; otherwise the agent runs in search-only mode. */
+export function isLlmConfigured(env: Env): boolean {
+  return Boolean(env.LLM_BASE_URL && env.LLM_MODEL);
+}
+
+/** The agent profile URL sent on every UCP request. */
+export function resolveAgentProfileUrl(env: Env): string {
+  if (env.UCP_AGENT_PROFILE_URL) return env.UCP_AGENT_PROFILE_URL;
+  return new URL("/api/ucp/agent-profile", env.SHOPIFY_APP_URL).toString();
 }

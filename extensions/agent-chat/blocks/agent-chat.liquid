@@ -1,0 +1,44 @@
+<div
+  id="agent-chat-root"
+  class="agent-chat"
+  data-endpoint="/apps/agent/chat"
+  data-title="{{ block.settings.title | escape }}"
+  data-greeting="{{ block.settings.greeting | escape }}"
+  data-placeholder="{{ 'agent_chat.placeholder' | t | escape }}"
+  data-send-label="{{ 'agent_chat.send' | t | escape }}"
+  data-open-label="{{ 'agent_chat.open' | t | escape }}"
+  data-close-label="{{ 'agent_chat.close' | t | escape }}"
+  data-thinking-label="{{ 'agent_chat.thinking' | t | escape }}"
+  data-error-label="{{ 'agent_chat.error' | t | escape }}"
+  data-sold-out-label="{{ 'agent_chat.sold_out' | t | escape }}"
+  style="--agent-chat-accent: {{ block.settings.accent_color }};"
+></div>
+
+{% schema %}
+{
+  "name": "Shopping assistant",
+  "target": "body",
+  "javascript": "agent-chat.js",
+  "stylesheet": "agent-chat.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "title",
+      "label": "Chat title",
+      "default": "Shopping assistant"
+    },
+    {
+      "type": "textarea",
+      "id": "greeting",
+      "label": "Greeting",
+      "default": "Hi! Tell me what you're looking for, or ask about shipping and returns."
+    },
+    {
+      "type": "color",
+      "id": "accent_color",
+      "label": "Accent color",
+      "default": "#1a1a1a"
+    }
+  ]
+}
+{% endschema %}

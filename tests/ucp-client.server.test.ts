@@ -1,0 +1,182 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  createUcpClient,
+  parseRetryAfter,
+  UcpHttpError,
+  UcpRateLimitedError,
+  UcpToolError,
+} from "../app/services/ucp-client.server";
+import { rpcResult } from "./helpers";
+
+vi.mock("../app/lib/logger.server", async (importOriginal) =>
+  (await import("./helpers")).silentLogger(importOriginal as never),
+);
+
+const PROFILE = "https://app.example.test/api/ucp/agent-profile";
+
+function client(fetchImpl: typeof fetch, extra = {}) {
+  return createUcpClient({
+    shopDomain: "dev-store.myshopify.com",
+    agentProfileUrl: PROFILE,
+    fetch: fetchImpl,
+    sleep: async () => {},
+    ...extra,
+  });
+}
+
+describe("createUcpClient", () => {
+  it("posts a JSON-RPC tools/call with the agent profile and returns structuredContent", async () => {
+    const fetchMock = vi.fn(async () => rpcResult({ products: [] }));
+    const result = await client(fetchMock as typeof fetch).callTool(
+      "search_catalog",
+      { catalog: { query: "snowboard" } },
+    );
+
+    expect(result).toEqual({ products: [] });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("https://dev-store.myshopify.com/api/ucp/mcp");
+    expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("manual");
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: {
+        name: "search_catalog",
+        arguments: {
+          catalog: { query: "snowboard" },
+          meta: { "ucp-agent": { profile: PROFILE } },
+        },
+      },
+    });
+  });
+
+  it("rejects shop domains with a protocol or path", () => {
+    expect(() =>
+      createUcpClient({
+        shopDomain: "https://dev-store.myshopify.com",
+        agentProfileUrl: PROFILE,
+      }),
+    ).toThrow(/bare domain/);
+  });
+
+  it("surfaces JSON-RPC errors as UcpToolError", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: {
+              code: -32602,
+              message: "Invalid params",
+              data: "Tool not found: ask_business",
+            },
+          }),
+        ),
+    );
+    const error = await client(fetchMock as typeof fetch)
+      .callTool<never>("ask_business", {})
+      .catch((e: unknown) => e as UcpHttpError & UcpRateLimitedError);
+    expect(error).toBeInstanceOf(UcpToolError);
+    expect(error).toMatchObject({
+      tool: "ask_business",
+      code: -32602,
+      message: "ask_business: Invalid params (Tool not found: ask_business)",
+    });
+  });
+
+  it("surfaces isError tool results", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "bad id" }],
+            },
+          }),
+        ),
+    );
+    await expect(
+      client(fetchMock as typeof fetch).callTool("get_product", {}),
+    ).rejects.toBeInstanceOf(UcpToolError);
+  });
+
+  it("treats redirects (e.g. a password page) and non-2xx as UcpHttpError", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(null, { status: 302, headers: { Location: "/password" } }),
+    );
+    const error = await client(fetchMock as typeof fetch)
+      .callTool<never>("search_catalog", {})
+      .catch((e: unknown) => e as UcpHttpError & UcpRateLimitedError);
+    expect(error).toBeInstanceOf(UcpHttpError);
+    expect(error.status).toBe(302);
+  });
+
+  it("retries once after a short Retry-After on 429", async () => {
+    const sleep = vi.fn(async () => {});
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "Retry-After": "1" } }),
+      )
+      .mockResolvedValueOnce(rpcResult({ ok: true }));
+
+    const result = await client(fetchMock as unknown as typeof fetch, {
+      sleep,
+    }).callTool("search_catalog", {});
+
+    expect(result).toEqual({ ok: true });
+    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up on 429 when Retry-After is too long", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(null, { status: 429, headers: { "Retry-After": "120" } }),
+    );
+    const error = await client(fetchMock as typeof fetch)
+      .callTool<never>("search_catalog", {})
+      .catch((e: unknown) => e as UcpHttpError & UcpRateLimitedError);
+    expect(error).toBeInstanceOf(UcpRateLimitedError);
+    expect(error.retryAfterMs).toBe(120_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports timeouts and network failures as UcpHttpError", async () => {
+    const timeout = vi.fn(async () => {
+      throw new DOMException("timed out", "TimeoutError");
+    });
+    await expect(
+      client(timeout as typeof fetch, { timeoutMs: 1234 }).callTool(
+        "search_catalog",
+        {},
+      ),
+    ).rejects.toThrow(/did not respond within 1234 ms/);
+
+    const offline = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(
+      client(offline as typeof fetch).callTool("search_catalog", {}),
+    ).rejects.toThrow(/could not reach the store/);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  it("parses seconds and HTTP dates", () => {
+    expect(parseRetryAfter("3")).toBe(3000);
+    expect(parseRetryAfter(null)).toBeUndefined();
+    expect(parseRetryAfter("garbage")).toBeUndefined();
+    const now = Date.parse("2026-11-30T12:00:00Z");
+    expect(parseRetryAfter("Mon, 30 Nov 2026 12:00:05 GMT", now)).toBe(5000);
+  });
+});

@@ -2,16 +2,36 @@ import { describe, expect, it } from "vitest";
 import { loader } from "../app/routes/api.ucp.agent-profile";
 
 describe("GET /api/ucp/agent-profile", () => {
-  it("returns the not-configured placeholder", async () => {
+  it("serves a UCP 2026-08-25 profile with the capabilities Phase 2 uses", async () => {
     const response = loader();
 
-    expect(response.status).toBe(501);
+    expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toContain("application/json");
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(await response.json()).toEqual({
-      status: "not_configured",
-      message: "The UCP agent profile is not configured yet.",
-      docs: "https://shopify.dev/docs/agents/profiles",
-    });
+    expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
+
+    const body = await response.json();
+    expect(body.ucp.version).toBe("2026-08-25");
+    expect(Object.keys(body.ucp.services).sort()).toEqual([
+      "dev.ucp.common",
+      "dev.ucp.shopping",
+    ]);
+    for (const service of Object.values(body.ucp.services) as Array<
+      Array<{ transport: string; version: string }>
+    >) {
+      expect(service[0].transport).toBe("mcp");
+      expect(service[0].version).toBe("2026-08-25");
+    }
+    expect(Object.keys(body.ucp.capabilities).sort()).toEqual([
+      "dev.shopify.catalog",
+      "dev.ucp.common.ask",
+      "dev.ucp.shopping.catalog.lookup",
+      "dev.ucp.shopping.catalog.search",
+    ]);
+    expect(body.ucp.payment_handlers).toEqual({});
+  });
+
+  it("contains no secrets or signing keys", async () => {
+    const text = JSON.stringify(await loader().json());
+    expect(text).not.toMatch(/secret|token|private|signing_keys/i);
   });
 });

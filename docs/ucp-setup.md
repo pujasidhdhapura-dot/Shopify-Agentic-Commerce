@@ -1,147 +1,91 @@
-# UCP setup
+# UCP and AI model setup
 
-This guide prepares the UCP tooling and credentials that Phase 2 will use.
-Nothing in Phase 1 calls UCP. Commands come from Shopify's
-[UCP CLI quickstart](https://shopify.dev/docs/agents/get-started/quickstart)
-and [Build directly with UCP](https://shopify.dev/docs/agents/ucp).
+The agent talks to the store's own **UCP MCP endpoint** and, optionally, to
+a free **OpenAI-compatible language model**. Nothing here needs a paid
+service, API credentials from Shopify, or a Shopify enablement request.
 
-> Note: Shopify recommends **Shop MCP** for most agents and apps. Building
-> directly on UCP fits a platform that has its own buyer accounts or product
-> ranking. See "Choose your path" in the docs before Phase 2.
+## How the agent reaches the store
 
-## 1. Install and verify the UCP CLI
+| Piece             | Value                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------- |
+| Store endpoint    | `https://{shop}.myshopify.com/api/ucp/mcp` (JSON-RPC 2.0, `tools/call`)                       |
+| Store profile     | `https://{shop}.myshopify.com/.well-known/ucp`                                                |
+| Our agent profile | `{SHOPIFY_APP_URL}/api/ucp/agent-profile` (served by this app)                                |
+| Auth tier         | **Anonymous** (unsigned profile): catalog, cart and ask work. Checkout and order tools don't. |
+| UCP version       | `2026-08-25`                                                                                  |
 
-Requires Node.js 22.19.0 or higher.
+Tools used in Phase 2: `search_catalog`, `get_product` (Storefront Catalog
+MCP) and `ask_business` (Ask MCP). Our profile declares
+`dev.ucp.shopping.catalog.search`, `dev.ucp.shopping.catalog.lookup`,
+`dev.shopify.catalog` and `dev.ucp.common.ask`; see
+`app/lib/ucp-profile.server.ts`.
+
+Confirmed on 2026-11-30 (and by Shopify Support):
+
+- The endpoint works on a **password-protected development store**.
+- Dev stores are **not** in Shopify Catalog, so Shop MCP / Global Catalog
+  can't find their products. That's why we call the store directly.
+- Rate limits aren't published. The client honours `Retry-After` on 429.
+
+Docs: [Storefront Catalog](https://shopify.dev/docs/agents/catalog/storefront-catalog),
+[Ask MCP](https://shopify.dev/docs/agents/ask),
+[Agent profiles](https://shopify.dev/docs/agents/profiles),
+[Auth and rate limiting](https://shopify.dev/docs/agents/profiles/auth-and-rate-limiting).
+
+## Check the store from a terminal (optional)
 
 ```sh
 npm install -g @shopify/ucp-cli
-ucp --version
-ucp doctor
+ucp discover --business https://<shop>.myshopify.com
+ucp catalog search --business https://<shop>.myshopify.com --input '{"query":"snowboard"}'
 ```
 
-`ucp doctor` checks the runtime, the local UCP home directory and the profiles
-directory.
+The UCP CLI uses Shopify's sample profile, which doesn't declare `ask`, so
+`ask_business` shows as "Tool not found" there. That's expected. Through the
+app it works because our profile declares `dev.ucp.common.ask`.
 
-## 2. Install the Shopify AI Toolkit plugin
+## Check our agent profile
 
-The Shopify AI Toolkit plugin for Claude Code:
+With `shopify app dev` running behind your tunnel:
 
 ```sh
-claude plugin install shopify-ai-toolkit@claude-plugins-official
+curl https://<your-tunnel-domain>/api/ucp/agent-profile
 ```
 
-For Cursor, VS Code, Codex and other tools, follow the per-tool instructions on
-[Build directly with UCP](https://shopify.dev/docs/agents/ucp). The toolkit's
-`ucp` skill helps agents use the CLI against each merchant's live schema.
+Shopify fetches this URL on every request (it may cache it for a few
+minutes). If you set `UCP_AGENT_PROFILE_URL`, it overrides the default.
 
-## 3. Create or view the UCP agent profile
+## Store answers for `ask_business`
 
-An agent (platform) profile is a JSON document that declares the UCP version
-and capabilities your agent supports. Generate it with the CLI. Don't
-hand-write capability identifiers.
+`ask_business` answers from the store's policies, products and **Knowledge
+Base**. Add facts (return window, shipping times, warranty…) in the admin:
+**Sales channels → Agentic → Sources → Knowledge Base**. Facts are stored as
+`shopify--knowledge-base-fact` metaobjects (max 1,000 per store); the app
+keeps the `write_metaobjects` scope so a later phase can manage them.
 
-```sh
-# List the Shopify-managed profile and any local profiles (active is marked)
-ucp profile list
+## AI model (free options)
 
-# Show the active profile (or a named one)
-ucp profile show
-ucp profile show agent
+The app calls any OpenAI-compatible `POST {LLM_BASE_URL}/chat/completions`
+with tool calling. Set three variables in `.env`:
 
-# Create a local ("DIY") profile pinned to a UCP release
-ucp profile init --name agent
+| Provider                | `LLM_BASE_URL`                                            | `LLM_API_KEY`             | Notes                                                                 |
+| ----------------------- | --------------------------------------------------------- | ------------------------- | --------------------------------------------------------------------- |
+| Gemini API free tier    | `https://generativelanguage.googleapis.com/v1beta/openai` | key from Google AI Studio | Recommended. Free-tier prompts may be used by Google: test data only. |
+| Groq free tier          | `https://api.groq.com/openai/v1`                          | key from the Groq console | Fast backup option.                                                   |
+| Ollama (local, offline) | `http://localhost:11434/v1`                               | leave empty               | Small models only on this laptop; slower, less reliable tool use.     |
 
-# Advertise it from a URL you own (see step 4), and make it active
-ucp profile init --name agent --profile-url https://<your-host>/<path>/profile.json --activate --force
+`LLM_MODEL` is the provider's model ID. Copy a current one that supports
+tool/function calling from the provider's model list; model names change
+often, so none is hardcoded.
 
-ucp doctor
-```
+With no `LLM_*` variables, the agent runs in **search-only mode**: the
+shopper's message is sent straight to `search_catalog`. If the model fails
+(rate limit, outage, bad key), the agent falls back to search-only for that
+message.
 
-Notes from `ucp profile init --help`:
+## Secrets
 
-- `--version` pins the UCP release. The CLI lists the supported releases and
-  the default.
-- `--profile-url` is the public HTTPS URL where businesses read `profile.json`.
-  Profiles are not signed, so whoever controls that URL controls what the agent
-  claims. Use a URL you own and keep it locked down.
-- `ucp profile use --managed` switches back to the Shopify-managed profile.
-
-## 4. Host the agent profile publicly
-
-Merchants (Shopify acts as the business) fetch your profile from its URL. Then
-they validate it, check version alignment and intersect capabilities. See
-[Agent profiles and UCP negotiation](https://shopify.dev/docs/agents/profiles).
-That page also links hosted fixture profiles you can reference while testing.
-
-Requirements:
-
-- Public **HTTPS** URL that is reachable without authentication.
-- Serves the JSON generated by the UCP CLI, unmodified unless the docs say
-  otherwise.
-- Stable. Merchants may cache it.
-
-Options:
-
-- Any static host you control (object storage, a static site, etc.).
-- This app, in Phase 2: `GET /api/ucp/agent-profile` is reserved for this. It
-  currently returns `501 not_configured`.
-
-Set the final URL in `.env`:
-
-```sh
-UCP_AGENT_PROFILE_URL=https://<your-host>/<path>/profile.json
-```
-
-## 5. Tunnelling for local development
-
-`shopify app dev` starts a tunnel automatically and updates the app URLs
-(`automatically_update_urls_on_dev = true` in `shopify.app.toml`). The tunnel
-URL is printed in the terminal and changes between runs. A changing URL is
-fine for the embedded admin app. It is **not** suitable as a long-lived
-`UCP_AGENT_PROFILE_URL`, because merchants may cache the profile URL.
-
-If you need a fixed public URL during development, you can run your own tunnel
-(for example ngrok) and pass it to the CLI:
-
-```sh
-shopify app dev --tunnel-url https://<your-fixed-tunnel-host>:443
-```
-
-Run `shopify app dev --help` to confirm the flag for your CLI version. Don't
-commit tunnel URLs.
-
-## 6. API credentials
-
-From Shopify's [Authenticate your agent](https://shopify.dev/docs/agents/get-started/authentication)
-guide:
-
-1. Open the **Dev Dashboard** and go to the **Catalogs** section.
-2. Create credentials and copy the **client ID** and **client secret**.
-3. Copy the token endpoint URL exactly as given in that guide.
-
-The credentials are exchanged for a bearer token (client credentials grant).
-Tokens expire, so they are fetched at runtime and never stored in files.
-
-## 7. Required environment variables
-
-| Variable                   | Used by                | Notes                                         |
-| -------------------------- | ---------------------- | --------------------------------------------- |
-| `UCP_AGENT_PROFILE_URL`    | `ucp-client.server.ts` | Public HTTPS URL of the profile               |
-| `UCP_CLIENT_ID`            | `ucp-token.server.ts`  | Dev Dashboard → Catalogs                      |
-| `UCP_CLIENT_SECRET`        | `ucp-token.server.ts`  | Secret. Set together with the client ID.      |
-| `UCP_TOKEN_ENDPOINT`       | `ucp-token.server.ts`  | Copied from Shopify docs. Must be `https://`. |
-| `ENABLE_DIRECT_CHECKOUT`   | `checkout.server.ts`   | Must be `false`                               |
-| `SHOPIFY_DEV_STORE_DOMAIN` | services               | `my-dev-store.myshopify.com`                  |
-
-All are validated by `app/lib/env.server.ts`.
-
-## 8. Security guidance for secrets
-
-- Put secrets only in `.env` locally, or in your host's secret manager. Never
-  in code, docs, tests, `shopify.app.toml` or client components.
-- `.env` and `.env.*` are git-ignored. Run `git status` before every commit.
-- Never log tokens or secrets. Use `logger` from `app/lib/logger.server.ts`,
-  which redacts them. Don't use `console.log` with request objects or headers.
-- Don't paste secrets into AI chats, issues or PR descriptions.
-- If a secret leaks, rotate it in the Dev Dashboard immediately.
-- Treat everything a merchant returns (IDs, URLs, text) as untrusted data.
+- `.env` is git-ignored; only `.env.example` is tracked.
+- `LLM_API_KEY` is read only in `*.server.ts`, sent only to `LLM_BASE_URL`,
+  and redacted by the logger. Never put it in theme extension code.
+- The agent profile is public by design and contains no secrets or keys.
