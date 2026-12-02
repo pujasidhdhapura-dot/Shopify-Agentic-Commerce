@@ -10,12 +10,14 @@ roadmap:
 4. Hand the buyer to Shopify checkout to approve payment.
 5. Track order status after purchase.
 
-**Current status: Phase 3 done (steps 1, 2 and 4).** Shoppers chat with the
+**Current status: Phase 4 done (steps 1–4).** Shoppers chat with the
 assistant on the storefront; it searches the catalog, answers store questions
 (shipping, returns) and builds a cart through the store's own UCP endpoint,
-optionally driven by a free AI model. **Checkout** hands the cart to the
-store's own checkout page, where the shopper pays. In-agent checkout and
-order tracking come next. See
+optionally driven by a free AI model. **Checkout** opens a checkout step in
+the chat: the shopper enters their email and shipping address, picks a
+shipping option, can apply a discount code, and reviews the store's totals
+and purchase summary. **Pay on secure checkout** then opens the store's own
+checkout page, where the shopper pays. Order tracking comes next. See
 [What's implemented](#whats-implemented) and
 [What's deferred](#whats-intentionally-deferred).
 
@@ -141,11 +143,36 @@ shopify app dev --tunnel-url https://<your-ngrok-domain>:3000
    answers.
 6. **Cart:** press **Add to cart** on a product card (pick the option first
    if there are several), or ask "add 2 of those to my cart". The cart shows
-   at the top of the chat with −/+/× controls and a **Checkout** button that
-   opens the store's checkout. On the dev store, pay with Shopify's
-   **Bogus Gateway** (Settings → Payments) so no real money moves.
+   at the top of the chat with −/+/× controls and a **Checkout** button.
+7. **Checkout:** press **Checkout**, fill in the email and address, and
+   review shipping, discount and totals. **Pay on secure checkout** opens the
+   store's checkout page. On the dev store, pay with Shopify's
+   **Bogus Gateway** (Settings → Payments) so no real money moves. Typing
+   "take me to checkout" in the chat still goes straight to the store's
+   checkout page.
 
 ## What's implemented
+
+Phase 4 (checkout step):
+
+- `app/services/checkout.server.ts`: `prepareCheckout` finds
+  the cart's checkout with `create_checkout {cart_id}` (the same checkout
+  each time) and sends the email, shipping address, discount code and
+  shipping choice with `update_checkout` (full replacement). It returns the
+  store's status, shipping options, totals, discounts, messages and the
+  mandatory `checkout_summary`. `complete_checkout` is never called.
+- `POST /api/checkout` (admin) and `POST /apps/agent/checkout` →
+  `/proxy/checkout` (storefront), no AI involved. Rate limited to 20 steps
+  per 5 minutes per client. Each step is two store calls; the discount code
+  can be entered with the details and an unchanged code isn't re-sent
+  (Checkout MCP limits are tight: a 429 asked for a 6-minute wait).
+- Agent profile declares `dev.ucp.shopping.checkout` plus the fulfillment and
+  discount extensions.
+- Widget: `widget/agent-checkout.js`, loaded only when the shopper presses
+  Checkout (each file stays under Theme Check's 10 KB). Admin panel:
+  `app/components/CheckoutStep.tsx`.
+- Personal data: the details go from the form to the store only. Never to
+  the model, the logs, the database or browser storage.
 
 Phase 3 (cart):
 
@@ -203,9 +230,11 @@ From Phase 1: env validation, redacting logger, HMAC-verified
 - The UCP cart is separate from the theme's own cart: items the assistant
   adds appear in the theme's cart icon only after the shopper opens
   Checkout.
-- Checkout MCP and order tools need the Signed or Token tier; the Anonymous
-  tier doesn't include them. Order tracking (Phase 5) will use order webhooks
-  and Shopify's order status page unless we move to a higher tier.
+- Placing the order from the assistant (`complete_checkout`): needs the
+  Token tier, a purchase permission from Shopify and payment credentials from
+  a Shopify payment handler. The shopper pays on the store's checkout page.
+- Order tools need the Token tier. Order tracking (Phase 5) will use order
+  webhooks and Shopify's order status page unless we move to a higher tier.
 - Managing Knowledge Base facts from the app.
 - Direct (in-agent) checkout: needs Shopify's permission; payments always
   complete on Shopify checkout.
@@ -217,12 +246,13 @@ From Phase 1: env validation, redacting logger, HMAC-verified
 ```
 app/
 ├── routes/        app UI routes, api.* and proxy.* resource routes, webhooks
-├── services/      UCP client, catalog, ask, cart, checkout hand-off; order placeholder
+├── services/      UCP client, catalog, ask, cart, checkout; order placeholder
 ├── lib/           env, logger, LLM client, orchestrator, chat handler, money
-└── components/    ChatPanel.tsx (admin test panel, client)
+└── components/    ChatPanel.tsx, CheckoutStep.tsx (admin test panel, client)
 extensions/
 └── agent-chat/    theme app extension: storefront chat bubble (app embed)
-widget/            readable source of the bubble's JavaScript (npm run build:widget)
+widget/            readable source of the bubble's JavaScript (npm run build:widget):
+                   agent-chat.js (bubble) and agent-checkout.js (checkout step)
 scripts/           build-widget.mjs
 docs/              architecture.md, ucp-setup.md
 tests/             Vitest unit tests (no network)

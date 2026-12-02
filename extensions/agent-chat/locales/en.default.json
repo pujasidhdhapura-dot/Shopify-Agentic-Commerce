@@ -6,6 +6,7 @@
     "close": "Close shopping assistant",
     "thinking": "Thinking…",
     "error": "Sorry, something went wrong. Please try again.",
+    "busy": "The store is busy right now. Please wait a minute and try again.",
     "sold_out": "Sold out",
     "add_to_cart": "Add to cart",
     "variant": "Option",
@@ -15,6 +16,30 @@
     "decrease": "Decrease quantity",
     "remove": "Remove",
     "updating_cart": "Updating cart…",
-    "redirecting": "Taking you to checkout…"
+    "redirecting": "Taking you to checkout…",
+    "checkout_step": {
+      "title": "Checkout",
+      "back": "Back to chat",
+      "privacy": "Your details are sent only to this store's checkout. You pay on the store's secure checkout page.",
+      "email": "Email",
+      "phone": "Phone (with country code, e.g. +91)",
+      "first_name": "First name",
+      "last_name": "Last name",
+      "address1": "Address",
+      "address2": "Apartment, suite, etc.",
+      "city": "City",
+      "region": "State",
+      "postal_code": "PIN code",
+      "country": "Country code (e.g. IN)",
+      "continue": "Continue",
+      "skip": "Skip, enter details on the checkout page",
+      "preparing": "Preparing checkout…",
+      "shipping": "Shipping",
+      "discount": "Discount code",
+      "apply": "Apply",
+      "pay": "Pay on secure checkout",
+      "continue_checkout": "Continue on secure checkout",
+      "edit": "Edit details"
+    }
   }
 }

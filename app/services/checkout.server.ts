@@ -1,33 +1,67 @@
 /**
- * Checkout handoff (Phase 3).
+ * Checkout through the store's UCP Checkout MCP tools (`create_checkout`,
+ * `update_checkout`), dev.ucp.shopping.checkout 2026-08-25 with the
+ * fulfillment and discount extensions. Anonymous tier.
  *
- * This app's unsigned agent profile is in UCP's Anonymous tier, which has no
- * checkout tools. The shopper finishes on the store's own checkout instead:
- * the cart's `continue_url` (https://{shop}/cart/c/…) opens the cart in the
- * store, and the shopper reviews and pays there. This app never collects or
- * handles payment data.
+ * The assistant prepares the checkout (contact email, shipping address,
+ * shipping option, discount code) and shows the store's totals and its
+ * mandatory `checkout_summary` message. The shopper then pays on the store's
+ * own checkout page (`continue_url`). This app never collects or handles
+ * payment data, and never calls `complete_checkout`: that needs the Token
+ * tier, a purchase permission and payment credentials (ENABLE_DIRECT_CHECKOUT
+ * stays false).
  *
- * In-agent checkout (create_checkout / complete_checkout) needs a signed or
- * token tier and stays disabled: ENABLE_DIRECT_CHECKOUT must remain false.
+ * Behaviour confirmed on the dev store (2026-12-02):
+ *   - `create_checkout {cart_id, line_items: []}` returns the cart's checkout:
+ *     calling it again for the same cart returns the same checkout with the
+ *     cart's current items. So the checkout is always found from the cart and
+ *     its ID never leaves the server.
+ *   - A new checkout is `incomplete` with error messages until it has a
+ *     contact method and a delivery address.
+ *   - `update_checkout` replaces the checkout (line items required), so every
+ *     update sends the full details. A cart change clears buyer and address.
+ *   - Region names are accepted ("Karnataka" is stored as "KA").
+ *   - Shipping options come back in `fulfillment.methods[].groups[]`; a group
+ *     is chosen by sending `{id, selected_option_id}`.
+ *   - An unknown discount code is a `discount_code_invalid` warning.
+ *   - `ready_for_complete` comes with a `checkout_summary` message that must
+ *     be shown to the buyer.
+ *
+ * The cart and checkout IDs contain access keys, and the details are the
+ * shopper's personal data: never log them and never show them to the model.
  */
-import type { Cart } from "./cart.server";
+import { randomUUID } from "node:crypto";
+import { fromMinorUnits, type Money } from "../lib/money.server";
+import { isCartId, type Cart } from "./cart.server";
+import { UcpToolError, type UcpClient } from "./ucp-client.server";
+
+// --- Store links ---------------------------------------------------------------
 
 /**
- * The checkout link for a cart, or null when the cart is empty or the URL
- * doesn't point to the store itself (https only). Guards against sending
- * shoppers to an unexpected site.
+ * `url` when it is an https link on the shop's own domain, else null. Guards
+ * against sending shoppers to an unexpected site.
  */
-export function checkoutUrlFor(cart: Cart, shopDomain: string): string | null {
-  if (cart.lines.length === 0 || !cart.continueUrl) return null;
+export function storeUrl(
+  url: string | null | undefined,
+  shopDomain: string,
+): string | null {
+  if (!url) return null;
   try {
-    const url = new URL(cart.continueUrl);
-    return url.protocol === "https:" &&
-      url.hostname.toLowerCase() === shopDomain.toLowerCase()
-      ? url.href
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === shopDomain.toLowerCase()
+      ? parsed.href
       : null;
   } catch {
     return null;
   }
+}
+
+/** The checkout link for a cart, or null when the cart is empty or the URL isn't the store's. */
+export function checkoutUrlFor(cart: Cart, shopDomain: string): string | null {
+  return cart.lines.length === 0
+    ? null
+    : storeUrl(cart.continueUrl, shopDomain);
 }
 
 /** Cart as sent to the browser: the raw continue URL is replaced by the checked checkout link. */
@@ -38,4 +72,395 @@ export type CartView = Omit<Cart, "continueUrl"> & {
 export function toCartView(cart: Cart, shopDomain: string): CartView {
   const { continueUrl: _continueUrl, ...rest } = cart;
   return { ...rest, checkoutUrl: checkoutUrlFor(cart, shopDomain) };
+}
+
+// --- Types -----------------------------------------------------------------------
+
+/** Contact and shipping details typed by the shopper (validated by the request schema). */
+export interface CheckoutDetails {
+  email: string;
+  phone?: string;
+  firstName?: string;
+  lastName: string;
+  address1: string;
+  address2?: string;
+  city: string;
+  region?: string;
+  postalCode?: string;
+  /** ISO 3166-1 alpha-2, e.g. "IN". */
+  country: string;
+}
+
+export interface ShippingSelection {
+  groupId: string;
+  optionId: string;
+}
+
+export interface CheckoutInput {
+  details: CheckoutDetails;
+  /** Empty or missing clears any code. */
+  discountCode?: string;
+  shipping?: ShippingSelection[];
+}
+
+export type CheckoutStatus =
+  | "incomplete"
+  | "requires_escalation"
+  | "ready_for_complete"
+  | "complete_in_progress"
+  | "completed"
+  | "canceled";
+
+export interface ShippingOption {
+  id: string;
+  title: string;
+  description: string | null;
+  price: Money | null;
+}
+
+export interface ShippingGroup {
+  id: string;
+  selectedOptionId: string | null;
+  options: ShippingOption[];
+}
+
+/** Checkout as sent to the browser. No IDs with access keys, no personal data. */
+export interface CheckoutView {
+  status: CheckoutStatus;
+  currency: string;
+  lines: Array<{ title: string; quantity: number; total: Money | null }>;
+  /** The store's totals in its order, with its labels (Subtotal, Shipping, Tax, Total…). */
+  totals: Array<{ type: string; label: string; amount: Money }>;
+  total: Money | null;
+  discountCodes: string[];
+  appliedDiscounts: Array<{
+    title: string;
+    code: string | null;
+    amount: Money | null;
+  }>;
+  shippingGroups: ShippingGroup[];
+  /** What still blocks the checkout (missing or invalid details). */
+  errors: string[];
+  /** Other notices the buyer must see (e.g. an invalid discount code). */
+  warnings: string[];
+  /** The store's purchase summary. MUST be shown to the buyer before paying. */
+  summary: string | null;
+  /** Store-hosted checkout page where the shopper pays. */
+  checkoutUrl: string | null;
+  expiresAt: string | null;
+}
+
+export type CheckoutErrorCode =
+  "cart_not_found" | "cart_empty" | "invalid_input" | "store_error";
+
+export class CheckoutError extends Error {
+  readonly code: CheckoutErrorCode;
+  /**
+   * The store's message codes and field paths (no values), safe to log, e.g.
+   * "invalid_phone@$.buyer.phone_number".
+   */
+  readonly storeCodes: string[];
+  constructor(
+    code: CheckoutErrorCode,
+    message: string,
+    storeCodes: string[] = [],
+  ) {
+    super(message);
+    this.name = "CheckoutError";
+    this.code = code;
+    this.storeCodes = storeCodes;
+  }
+}
+
+// --- UCP response shapes (only the fields we read) ------------------------------------
+
+interface UcpTotal {
+  type?: string;
+  amount?: number;
+  display_text?: string;
+}
+
+interface UcpMessage {
+  type?: string;
+  code?: string;
+  content?: string;
+  content_type?: string;
+}
+
+interface UcpOption {
+  id?: string;
+  title?: string;
+  description?: { plain?: string } | string;
+  totals?: UcpTotal[];
+}
+
+interface UcpGroup {
+  id?: string;
+  selected_option_id?: string | null;
+  options?: UcpOption[];
+}
+
+interface UcpCheckout {
+  id?: string;
+  status?: string;
+  currency?: string;
+  line_items?: Array<{
+    id?: string;
+    item?: { id?: string; title?: string };
+    quantity?: number;
+    totals?: UcpTotal[];
+  }>;
+  totals?: UcpTotal[];
+  discounts?: {
+    codes?: string[];
+    applied?: Array<{ title?: string; code?: string; amount?: number }>;
+  };
+  fulfillment?: { methods?: Array<{ groups?: UcpGroup[] }> };
+  messages?: UcpMessage[];
+  continue_url?: string;
+  expires_at?: string;
+}
+
+// --- Mapping --------------------------------------------------------------------
+
+const STATUSES: readonly CheckoutStatus[] = [
+  "incomplete",
+  "requires_escalation",
+  "ready_for_complete",
+  "complete_in_progress",
+  "completed",
+  "canceled",
+];
+
+const SUMMARY_CODE = "checkout_summary";
+
+function money(value: number | undefined, currency: string): Money | null {
+  return typeof value === "number" && currency
+    ? fromMinorUnits({ amount: value, currency })
+    : null;
+}
+
+/** The summary is markdown with bold text; the widget shows plain text. */
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .trim();
+}
+
+export function mapCheckout(
+  raw: UcpCheckout | null | undefined,
+  shopDomain: string,
+): CheckoutView {
+  if (!raw?.id) {
+    const error = raw?.messages?.find((m) => m.type === "error")?.content;
+    throw new CheckoutError(
+      "store_error",
+      error || "The store could not prepare the checkout.",
+    );
+  }
+  const currency = raw.currency ?? "";
+  const status = STATUSES.includes(raw.status as CheckoutStatus)
+    ? (raw.status as CheckoutStatus)
+    : "incomplete";
+  const messages = raw.messages ?? [];
+  const contentOf = (types: string[]) =>
+    messages
+      .filter((m) => types.includes(m.type ?? "") && m.code !== SUMMARY_CODE)
+      .map((m) => plainText(m.content ?? ""))
+      .filter(Boolean);
+  const summary = messages.find((m) => m.code === SUMMARY_CODE)?.content;
+
+  const totals = (raw.totals ?? [])
+    .filter((t) => t.type && typeof t.amount === "number")
+    .map((t) => ({
+      type: t.type!,
+      label: t.display_text || t.type!,
+      amount: money(t.amount, currency)!,
+    }))
+    .filter((t) => t.amount);
+
+  const shippingGroups = (raw.fulfillment?.methods ?? [])
+    .flatMap((method) => method.groups ?? [])
+    .filter((group) => group.id)
+    .map((group) => ({
+      id: group.id!,
+      selectedOptionId: group.selected_option_id ?? null,
+      options: (group.options ?? [])
+        .filter((option) => option.id)
+        .map((option) => ({
+          id: option.id!,
+          title: option.title ?? "Shipping",
+          description:
+            (typeof option.description === "string"
+              ? option.description
+              : option.description?.plain) || null,
+          price: money(
+            option.totals?.find((t) => t.type === "total")?.amount,
+            currency,
+          ),
+        })),
+    }));
+
+  return {
+    status,
+    currency,
+    lines: (raw.line_items ?? []).map((line) => ({
+      title: line.item?.title ?? "Item",
+      quantity: line.quantity ?? 1,
+      total: money(
+        line.totals?.find((t) => t.type === "total")?.amount,
+        currency,
+      ),
+    })),
+    totals,
+    total: totals.find((t) => t.type === "total")?.amount ?? null,
+    discountCodes: raw.discounts?.codes ?? [],
+    appliedDiscounts: (raw.discounts?.applied ?? []).map((d) => ({
+      title: d.title ?? "Discount",
+      code: d.code ?? null,
+      amount: money(d.amount, currency),
+    })),
+    shippingGroups,
+    errors: contentOf(["error"]),
+    warnings: contentOf(["warning"]),
+    summary: summary ? plainText(summary) : null,
+    checkoutUrl: storeUrl(raw.continue_url, shopDomain),
+    expiresAt: raw.expires_at ?? null,
+  };
+}
+
+// --- Request building ---------------------------------------------------------------
+
+function destination(details: CheckoutDetails) {
+  return {
+    ...(details.firstName ? { first_name: details.firstName } : {}),
+    last_name: details.lastName,
+    street_address: details.address1,
+    ...(details.address2 ? { extended_address: details.address2 } : {}),
+    address_locality: details.city,
+    ...(details.region ? { address_region: details.region } : {}),
+    ...(details.postalCode ? { postal_code: details.postalCode } : {}),
+    address_country: details.country,
+    ...(details.phone ? { phone_number: details.phone } : {}),
+  };
+}
+
+/** The full update_checkout body (update replaces the checkout). */
+export function checkoutUpdate(
+  current: UcpCheckout,
+  input: CheckoutInput,
+): Record<string, unknown> {
+  const lines = (current.line_items ?? []).filter(
+    (line) => line.id && line.item?.id,
+  );
+  const lineIds = lines.map((line) => line.id!);
+
+  // Only choices for groups the checkout actually has; the store checks the option.
+  const groupIds = new Set(
+    (current.fulfillment?.methods ?? [])
+      .flatMap((m) => m.groups ?? [])
+      .map((g) => g.id),
+  );
+  const groups = (input.shipping ?? [])
+    .filter((s) => groupIds.has(s.groupId))
+    .map((s) => ({ id: s.groupId, selected_option_id: s.optionId }));
+
+  const { details } = input;
+  return {
+    line_items: lines.map((line) => ({
+      id: line.id,
+      item: { id: line.item!.id },
+      quantity: line.quantity ?? 1,
+    })),
+    buyer: {
+      email: details.email,
+      ...(details.firstName ? { first_name: details.firstName } : {}),
+      last_name: details.lastName,
+      ...(details.phone ? { phone_number: details.phone } : {}),
+    },
+    discounts: { codes: input.discountCode ? [input.discountCode] : [] },
+    fulfillment: {
+      methods: [
+        {
+          type: "shipping",
+          line_item_ids: lineIds,
+          destinations: [destination(details)],
+          ...(groups.length ? { groups } : {}),
+        },
+      ],
+    },
+  };
+}
+
+// --- Operations --------------------------------------------------------------------
+
+async function callCheckoutTool(
+  client: UcpClient,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<UcpCheckout> {
+  try {
+    return await client.callTool<UcpCheckout>(tool, args, {
+      idempotencyKey: randomUUID(),
+    });
+  } catch (error) {
+    if (error instanceof UcpToolError && error.messages.length > 0) {
+      if (
+        error.hasMessageCode("cart_not_found") ||
+        error.hasMessageCode("not_found")
+      ) {
+        throw new CheckoutError("cart_not_found", CART_NOT_FOUND);
+      }
+      const reason = error.messages.find((m) => m.content)?.content;
+      if (reason) {
+        throw new CheckoutError(
+          "store_error",
+          reason,
+          error.messages.map(
+            (m) => `${m.code ?? "unknown"}${m.path ? `@${m.path}` : ""}`,
+          ),
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+const CART_NOT_FOUND = "This cart no longer exists.";
+
+/**
+ * Prepares the cart's checkout with the shopper's details: finds (or
+ * creates) the checkout for the cart, then sends the details, discount code
+ * and shipping choice. Returns the store's view of the checkout for review.
+ */
+export async function prepareCheckout(
+  client: UcpClient,
+  cartId: string,
+  input: CheckoutInput,
+  shopDomain: string,
+): Promise<CheckoutView> {
+  if (!isCartId(cartId)) {
+    throw new CheckoutError("cart_not_found", CART_NOT_FOUND);
+  }
+  // Two store calls per step. Checkout MCP has tight limits (Retry-After
+  // of several minutes once exceeded), so there is no separate cart read:
+  // create_checkout returns the cart's checkout with its current items, or
+  // `cart_not_found` for an expired cart.
+  const current = await callCheckoutTool(client, "create_checkout", {
+    checkout: { cart_id: cartId, line_items: [] },
+  });
+  if (!current?.id) return mapCheckout(current, shopDomain);
+  const hasLines = (current.line_items ?? []).some(
+    (line) => line.id && line.item?.id,
+  );
+  if (!hasLines) {
+    throw new CheckoutError("cart_empty", "Your cart is empty.");
+  }
+
+  const updated = await callCheckoutTool(client, "update_checkout", {
+    id: current.id,
+    checkout: checkoutUpdate(current, input),
+  });
+  return mapCheckout(updated, shopDomain);
 }

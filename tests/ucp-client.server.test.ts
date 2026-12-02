@@ -6,6 +6,7 @@ import {
   UcpRateLimitedError,
   UcpToolError,
 } from "../app/services/ucp-client.server";
+import { logger } from "../app/lib/logger.server";
 import { rpcResult } from "./helpers";
 
 vi.mock("../app/lib/logger.server", async (importOriginal) =>
@@ -184,6 +185,41 @@ describe("createUcpClient", () => {
     expect(error).toBeInstanceOf(UcpRateLimitedError);
     expect(error.retryAfterMs).toBe(120_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs the 429's request IDs for Shopify Support, without the request body", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: {
+            "Retry-After": "379",
+            "x-request-id": "req-123",
+            "cf-ray": "ray-456",
+            date: "Wed, 02 Dec 2026 09:53:41 GMT",
+            "x-dc": "gcp-asia-southeast1",
+            "set-cookie": "secret=1",
+          },
+        }),
+    );
+    await client(fetchMock as typeof fetch)
+      .callTool("create_checkout", {
+        checkout: { cart_id: "gid://shopify/Cart/x?key=SECRET" },
+      })
+      .catch(() => undefined);
+    expect(warn).toHaveBeenCalledWith("ucp.rate_limited", {
+      tool: "create_checkout",
+      status: 429,
+      retryAfter: "379",
+      requestId: "req-123",
+      cfRay: "ray-456",
+      date: "Wed, 02 Dec 2026 09:53:41 GMT",
+      dataCenter: "gcp-asia-southeast1",
+      apiVersion: undefined,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/SECRET|secret=1/);
+    warn.mockRestore();
   });
 
   it("reports timeouts and network failures as UcpHttpError", async () => {

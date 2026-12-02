@@ -3,6 +3,8 @@
   class="agent-chat"
   data-endpoint="/apps/agent/chat"
   data-cart-endpoint="/apps/agent/cart"
+  data-checkout-endpoint="/apps/agent/checkout"
+  data-checkout-script="{{ 'agent-checkout.js' | asset_url }}"
   data-title="{{ block.settings.title | escape }}"
   data-greeting="{{ block.settings.greeting | escape }}"
   data-placeholder="{{ 'agent_chat.placeholder' | t | escape }}"
@@ -11,6 +13,7 @@
   data-close-label="{{ 'agent_chat.close' | t | escape }}"
   data-thinking-label="{{ 'agent_chat.thinking' | t | escape }}"
   data-error-label="{{ 'agent_chat.error' | t | escape }}"
+  data-busy-label="{{ 'agent_chat.busy' | t | escape }}"
   data-sold-out-label="{{ 'agent_chat.sold_out' | t | escape }}"
   data-add-label="{{ 'agent_chat.add_to_cart' | t | escape }}"
   data-variant-label="{{ 'agent_chat.variant' | t | escape }}"
@@ -23,6 +26,36 @@
   data-redirecting-label="{{ 'agent_chat.redirecting' | t | escape }}"
   style="--agent-chat-accent: {{ block.settings.accent_color }};"
 ></div>
+
+{%- comment -%} Labels for the checkout step (agent-checkout.js). {%- endcomment -%}
+<script type="application/json" id="agent-checkout-labels">
+  {
+    "title": {{ 'agent_chat.checkout_step.title' | t | json }},
+    "back": {{ 'agent_chat.checkout_step.back' | t | json }},
+    "privacy": {{ 'agent_chat.checkout_step.privacy' | t | json }},
+    "email": {{ 'agent_chat.checkout_step.email' | t | json }},
+    "phone": {{ 'agent_chat.checkout_step.phone' | t | json }},
+    "firstName": {{ 'agent_chat.checkout_step.first_name' | t | json }},
+    "lastName": {{ 'agent_chat.checkout_step.last_name' | t | json }},
+    "address1": {{ 'agent_chat.checkout_step.address1' | t | json }},
+    "address2": {{ 'agent_chat.checkout_step.address2' | t | json }},
+    "city": {{ 'agent_chat.checkout_step.city' | t | json }},
+    "region": {{ 'agent_chat.checkout_step.region' | t | json }},
+    "postalCode": {{ 'agent_chat.checkout_step.postal_code' | t | json }},
+    "country": {{ 'agent_chat.checkout_step.country' | t | json }},
+    "continue": {{ 'agent_chat.checkout_step.continue' | t | json }},
+    "skip": {{ 'agent_chat.checkout_step.skip' | t | json }},
+    "preparing": {{ 'agent_chat.checkout_step.preparing' | t | json }},
+    "shipping": {{ 'agent_chat.checkout_step.shipping' | t | json }},
+    "discount": {{ 'agent_chat.checkout_step.discount' | t | json }},
+    "apply": {{ 'agent_chat.checkout_step.apply' | t | json }},
+    "pay": {{ 'agent_chat.checkout_step.pay' | t | json }},
+    "continueCheckout": {{ 'agent_chat.checkout_step.continue_checkout' | t | json }},
+    "edit": {{ 'agent_chat.checkout_step.edit' | t | json }},
+    "error": {{ 'agent_chat.error' | t | json }},
+    "redirecting": {{ 'agent_chat.redirecting' | t | json }}
+  }
+</script>
 
 {% schema %}
 {

@@ -53,3 +53,12 @@ export const cartRateLimiter = createRateLimiter({
   limit: 60,
   windowMs: 5 * 60 * 1000,
 });
+
+/**
+ * Checkout steps: 20 per 5 minutes per client. Each step makes three store
+ * calls, and Shopify limits Checkout MCP more strictly than Cart MCP.
+ */
+export const checkoutRateLimiter = createRateLimiter({
+  limit: 20,
+  windowMs: 5 * 60 * 1000,
+});

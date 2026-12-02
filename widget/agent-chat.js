@@ -1,13 +1,15 @@
 /*
  * Storefront chat bubble for the shopping assistant.
  *
- * Talks to the app through the app proxy (POST /apps/agent/chat and
- * /apps/agent/cart), which Shopify signs before forwarding. App proxies
+ * Talks to the app through the app proxy (POST /apps/agent/chat,
+ * /apps/agent/cart and /apps/agent/checkout), which Shopify signs before forwarding. App proxies
  * strip cookies, so the anonymous session ID, the recent conversation and
  * the cart live in sessionStorage and are sent with each request.
  *
- * The cart is a UCP cart on the store. "Checkout" opens the store's own
- * cart/checkout page (the cart's checkout URL); no payment happens here.
+ * The cart is a UCP cart on the store. "Checkout" opens the checkout step
+ * (agent-checkout.js, loaded on demand), which prepares the store's checkout
+ * and then opens the store's own checkout page to pay. Without it, the
+ * link goes straight to the store's checkout. No payment happens here.
  *
  * All text from the server is rendered with textContent (never innerHTML).
  *
@@ -334,7 +336,64 @@
         d.checkoutLabel || "Checkout",
       );
       checkout.href = href;
+      // With the checkout step available, the link opens it instead; the
+      // plain link still works if the step can't load.
+      if (d.checkoutEndpoint && d.checkoutScript) {
+        checkout.addEventListener("click", function (event) {
+          event.preventDefault();
+          openCheckout(href);
+        });
+      }
       cartBox.appendChild(checkout);
+    }
+  }
+
+  // --- Checkout step (loaded on demand: agent-checkout.js) -----------------
+
+  var checkoutScript = null;
+
+  function openCheckout(fallbackHref) {
+    if (!checkoutScript) {
+      checkoutScript = new Promise(function (resolve, reject) {
+        if (window.AgentChatCheckout) return resolve();
+        var script = document.createElement("script");
+        script.src = d.checkoutScript;
+        script.async = true;
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
+    checkoutScript
+      .then(function () {
+        window.AgentChatCheckout.open({
+          panel: panel,
+          hide: [cartBox, log, status, form],
+          labels: checkoutLabels(),
+          endpoint: d.checkoutEndpoint,
+          cart: function () {
+            return state.cart;
+          },
+          postJson: postJson,
+          el: el,
+          safeUrl: safeUrl,
+          onCartGone: function (message) {
+            setCart(null);
+            renderMessage({ role: "assistant", content: message });
+          },
+        });
+      })
+      .catch(function () {
+        window.location.assign(fallbackHref);
+      });
+  }
+
+  function checkoutLabels() {
+    try {
+      var node = document.getElementById("agent-checkout-labels");
+      return node ? JSON.parse(node.textContent) : {};
+    } catch (e) {
+      return {};
     }
   }
 
@@ -405,10 +464,16 @@
         })
         .then(function (data) {
           if (!response.ok || !data || data.status !== "ok") {
+            // Shopify's app proxy doesn't pass our body through on some
+            // errors (e.g. 503 when the store rate limits us), so fall back
+            // to a message based on the status code.
+            var busy = [429, 502, 503, 504].indexOf(response.status) >= 0;
             var error = new Error(
               data && data.error && data.error.message
                 ? data.error.message
-                : d.errorLabel || "Error",
+                : busy
+                  ? d.busyLabel || d.errorLabel || "Error"
+                  : d.errorLabel || "Error",
             );
             error.code = data && data.error ? data.error.code : undefined;
             throw error;

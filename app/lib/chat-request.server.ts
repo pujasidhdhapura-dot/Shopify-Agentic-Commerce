@@ -87,3 +87,61 @@ export const cartRequestSchema = z.discriminatedUnion("action", [
 ]);
 
 export type CartRequest = z.infer<typeof cartRequestSchema>;
+
+/**
+ * Request schema for the checkout endpoints (admin `/api/checkout`,
+ * storefront `/apps/agent/checkout`). The details are the shopper's personal
+ * data: they go to the store only, never to the model or the logs.
+ */
+const text = (max: number) => z.string().trim().min(1).max(max);
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .optional()
+    .transform((value) => value || undefined);
+const opaqueId = z
+  .string()
+  .min(1)
+  .max(512)
+  .regex(/^[\x21-\x7e]+$/, "invalid ID");
+
+export const checkoutDetailsSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address.").max(254),
+  // The store wants E.164 (+ and country code): "9876543210" is rejected
+  // as "Phone is invalid". Separators are removed before sending.
+  phone: optionalText(24)
+    .transform((value) => value?.replace(/[\s().-]/g, "") || undefined)
+    .refine(
+      (value) => !value || /^\+[1-9]\d{6,14}$/.test(value),
+      "Phone must start with + and the country code, e.g. +91 98765 43210.",
+    ),
+  firstName: optionalText(60),
+  lastName: text(60),
+  address1: text(120),
+  address2: optionalText(120),
+  city: text(60),
+  region: optionalText(60),
+  postalCode: optionalText(20),
+  country: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2}$/, "country must be a 2-letter code"),
+});
+
+export const checkoutRequestSchema = z.object({
+  cartId: cartIdSchema,
+  details: checkoutDetailsSchema,
+  discountCode: optionalText(100).refine(
+    (value) => !value || !/\p{Cc}/u.test(value),
+    "Invalid discount code.",
+  ),
+  shipping: z
+    .array(z.object({ groupId: opaqueId, optionId: opaqueId }))
+    .max(10)
+    .optional(),
+});
+
+export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>;

@@ -1,13 +1,15 @@
 /**
- * Admin test panel for the agent: talks to POST /api/chat and /api/cart
- * (App Bridge adds the session token to the requests) and renders replies
- * with product cards, "Add to cart" buttons and the cart.
+ * Admin test panel for the agent: talks to POST /api/chat, /api/cart and
+ * /api/checkout (App Bridge adds the session token to the requests) and
+ * renders replies with product cards, "Add to cart" buttons, the cart and
+ * the checkout step.
  *
  * All commerce logic stays on the server. Never put secrets or server-only
  * imports in this file: it ships to the browser.
  */
 import { useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { CheckoutStep } from "./CheckoutStep";
 
 interface Price {
   formatted: string;
@@ -75,6 +77,7 @@ interface ChatApiError {
 export interface ChatPanelProps {
   endpoint?: string;
   cartEndpoint?: string;
+  checkoutEndpoint?: string;
 }
 
 let messageCounter = 0;
@@ -142,6 +145,7 @@ function BuyControls({
 export function ChatPanel({
   endpoint = "/api/chat",
   cartEndpoint = "/api/cart",
+  checkoutEndpoint = "/api/checkout",
 }: ChatPanelProps) {
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -153,6 +157,7 @@ export function ChatPanel({
   const [mode, setMode] = useState<string | null>(null);
   const [cart, setCart] = useState<CartView | null>(null);
   const [cartBusy, setCartBusy] = useState(false);
+  const [checkingOut, setCheckingOut] = useState(false);
 
   async function cartAction(body: Record<string, unknown>) {
     if (cartBusy) return;
@@ -281,17 +286,37 @@ export function ChatPanel({
               {warning}
             </p>
           ))}
-          {cart.checkoutUrl && (
-            <a
-              href={cart.checkoutUrl}
-              target="_blank"
-              rel="noreferrer"
-              style={styles.checkout}
-            >
-              Checkout (opens the store)
-            </a>
+          {cart.checkoutUrl && !checkingOut && (
+            <div style={styles.checkoutRow}>
+              <button
+                type="button"
+                disabled={cartBusy}
+                onClick={() => setCheckingOut(true)}
+                style={styles.button}
+              >
+                Checkout
+              </button>
+              <a href={cart.checkoutUrl} target="_blank" rel="noreferrer">
+                Skip: enter details on the store checkout
+              </a>
+            </div>
           )}
         </section>
+      )}
+
+      {checkingOut && cart && cart.lines.length > 0 && (
+        <CheckoutStep
+          key={cart.id}
+          cartId={cart.id}
+          endpoint={checkoutEndpoint}
+          post={postJson}
+          onClose={() => setCheckingOut(false)}
+          onCartGone={(message) => {
+            setCheckingOut(false);
+            setCart(null);
+            setError(message);
+          }}
+        />
       )}
 
       <div style={styles.list} aria-live="polite" aria-busy={isLoading}>
@@ -477,6 +502,7 @@ const styles = {
     background: "#ffffff",
   },
   cartLine: { display: "flex", alignItems: "center", gap: 6 },
+  checkoutRow: { display: "flex", alignItems: "center", gap: 12 },
   qtyButton: {
     width: 28,
     height: 28,

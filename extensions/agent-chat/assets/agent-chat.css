@@ -338,3 +338,153 @@
   outline: 2px solid var(--agent-chat-accent);
   outline-offset: 2px;
 }
+
+/* --- Checkout step (agent-checkout.js) --- */
+
+/* Flex/grid display rules would otherwise override the hidden attribute. */
+.agent-chat [hidden] {
+  display: none !important;
+}
+
+.agent-chat__checkout-step {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.agent-chat__checkout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--agent-chat-border);
+}
+
+.agent-chat__checkout-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.agent-chat__checkout-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  overflow-y: auto;
+  font-size: 14px;
+}
+
+.agent-chat__checkout-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-chat__checkout-note,
+.agent-chat__field {
+  margin: 0;
+  color: var(--agent-chat-muted);
+  font-size: 13px;
+}
+
+.agent-chat__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-chat__field .agent-chat__input {
+  flex: none;
+  color: var(--agent-chat-fg);
+}
+
+.agent-chat__checkout-errors {
+  margin: 0;
+  padding: 8px 8px 8px 24px;
+  border-radius: 8px;
+  background: #fdecea;
+  color: #8a1c13;
+}
+
+.agent-chat__checkout-pay {
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--agent-chat-accent);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-chat__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--agent-chat-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: center;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.agent-chat__shipping {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--agent-chat-border);
+  border-radius: 8px;
+}
+
+.agent-chat__shipping-option {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.agent-chat__discount {
+  display: flex;
+  gap: 8px;
+}
+
+.agent-chat__discount-applied {
+  margin: 0;
+  color: #1d6b2f;
+}
+
+.agent-chat__totals {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.agent-chat__totals dd {
+  margin: 0;
+  text-align: right;
+}
+
+.agent-chat__totals .agent-chat__total {
+  font-weight: 700;
+}
+
+.agent-chat__summary {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--agent-chat-assistant-bg);
+}
+
+.agent-chat__checkout-pay:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.agent-chat__checkout-pay:focus-visible,
+.agent-chat__link:focus-visible {
+  outline: 2px solid var(--agent-chat-accent);
+  outline-offset: 2px;
+}

@@ -20,6 +20,8 @@ import {
 export type ChatErrorCode =
   | "cart_not_found"
   | "cart_error"
+  | "cart_empty"
+  | "checkout_error"
   | "invalid_json"
   | "invalid_request"
   | "method_not_allowed"

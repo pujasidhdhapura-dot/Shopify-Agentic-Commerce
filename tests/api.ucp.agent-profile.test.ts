@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loader } from "../app/routes/api.ucp.agent-profile";
 
 describe("GET /api/ucp/agent-profile", () => {
-  it("serves a UCP 2026-08-25 profile with the catalog, ask and cart capabilities", async () => {
+  it("serves a UCP 2026-08-25 profile with the catalog, ask, cart and checkout capabilities", async () => {
     const response = loader();
 
     expect(response.status).toBe(200);
@@ -27,7 +27,21 @@ describe("GET /api/ucp/agent-profile", () => {
       "dev.ucp.shopping.cart",
       "dev.ucp.shopping.catalog.lookup",
       "dev.ucp.shopping.catalog.search",
+      "dev.ucp.shopping.checkout",
+      "dev.ucp.shopping.discount",
+      "dev.ucp.shopping.fulfillment",
     ]);
+    // Extensions name the capabilities they extend, as in the store's profile.
+    for (const name of [
+      "dev.ucp.shopping.discount",
+      "dev.ucp.shopping.fulfillment",
+    ]) {
+      expect(body.ucp.capabilities[name][0].extends).toEqual([
+        "dev.ucp.shopping.checkout",
+        "dev.ucp.shopping.cart",
+      ]);
+    }
+    // No payment handlers: the shopper pays on the store's own checkout.
     expect(body.ucp.payment_handlers).toEqual({});
   });
 

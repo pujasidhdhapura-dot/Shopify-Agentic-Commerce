@@ -92,6 +92,10 @@ const VARIANTS: Record<string, { title: string; price: number }> = {
     price: 60000,
   },
 };
+export const CHECKOUT_ID = "gid://shopify/Checkout/chk123?key=checkoutkey";
+export const SHIPPING_GROUP_ID =
+  "gid://shopify/CartDeliveryGroup/g1?cart=abc123";
+
 /** Variant the fake store reports as sold out. */
 export const SOLD_OUT_VARIANT = "gid://shopify/ProductVariant/99";
 
@@ -166,6 +170,123 @@ export function fakeCartStore(shopDomain = "dev-store.myshopify.com") {
     };
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- UCP payloads
+  let checkoutState: any = null;
+
+  /** Checkout for the cart, mirroring the dev store's responses (2026-12-02). */
+  function checkoutView() {
+    const base = view();
+    const subtotal = base.totals[0].amount;
+    const state = checkoutState;
+    const destination = state?.fulfillment?.methods?.[0]?.destinations?.[0];
+    const email = state?.buyer?.email;
+    const messages: unknown[] = [];
+    if (!email) {
+      messages.push({
+        type: "error",
+        code: "buyer_identity_contact_method_required",
+        content: "Missing a valid contact method.",
+      });
+    }
+    if (!destination) {
+      messages.push({
+        type: "error",
+        code: "delivery_address_required",
+        content: "Enter a shipping address",
+      });
+    }
+    const codes: string[] = state?.discounts?.codes ?? [];
+    const applied = codes
+      .filter((code) => code.toUpperCase() === "SAVE10")
+      .map((code) => ({
+        code,
+        title: "10% off",
+        amount: Math.round(subtotal / 10),
+      }));
+    if (codes.length > applied.length) {
+      messages.push({
+        type: "warning",
+        code: "discount_code_invalid",
+        content: "Enter a valid discount code",
+      });
+    }
+    const discount = applied.reduce((sum, d) => sum + d.amount, 0);
+    const selected =
+      state?.fulfillment?.methods?.[0]?.groups?.[0]?.selected_option_id ??
+      "standard";
+    const shipping = destination ? (selected === "express" ? 79900 : 37900) : 0;
+    const ready = Boolean(email && destination);
+    if (ready) {
+      messages.push({
+        type: "warning",
+        code: "checkout_summary",
+        presentation: "disclosure",
+        content_type: "markdown",
+        content: `**Pay to complete your purchase?** Shipping to ${destination.address_locality}.`,
+      });
+    }
+    return {
+      id: CHECKOUT_ID,
+      status: ready ? "ready_for_complete" : "incomplete",
+      currency: "INR",
+      buyer: email ? { email } : {},
+      line_items: base.line_items,
+      discounts: { codes, applied },
+      totals: [
+        { type: "subtotal", amount: subtotal, display_text: "Subtotal" },
+        ...(discount
+          ? [{ type: "discount", amount: discount, display_text: "Discount" }]
+          : []),
+        ...(destination
+          ? [
+              {
+                type: "fulfillment",
+                amount: shipping,
+                display_text: "Shipping",
+              },
+            ]
+          : []),
+        {
+          type: "total",
+          amount: subtotal - discount + shipping,
+          display_text: "Total",
+        },
+      ],
+      fulfillment: {
+        methods: destination
+          ? [
+              {
+                id: "c2hpcHBpbmc=",
+                groups: [
+                  {
+                    id: SHIPPING_GROUP_ID,
+                    selected_option_id: selected,
+                    options: [
+                      {
+                        id: "standard",
+                        title: "Standard",
+                        description: { plain: "3 to 5 business days" },
+                        totals: [{ type: "total", amount: 37900 }],
+                      },
+                      {
+                        id: "express",
+                        title: "Express",
+                        totals: [{ type: "total", amount: 79900 }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ]
+          : [],
+      },
+      payment: { instruments: [] },
+      messages,
+      continue_url: `https://${shopDomain}/cart/c/abc123?key=xyz`,
+      expires_at: "2027-01-01T00:00:00Z",
+    };
+  }
+
   const notFound = () =>
     rpcToolError([
       {
@@ -190,7 +311,16 @@ export function fakeCartStore(shopDomain = "dev-store.myshopify.com") {
           return rpcResult(view());
         case "update_cart":
           if (!cart || args.id !== cart.id) return notFound();
+          // A cart change clears the checkout's buyer and address (as on the store).
+          checkoutState = null;
           return rpcResult(view(apply(args.cart.line_items)));
+        case "create_checkout":
+          if (!cart || args.checkout.cart_id !== cart.id) return notFound();
+          return rpcResult(checkoutView());
+        case "update_checkout":
+          if (!cart || args.id !== CHECKOUT_ID) return notFound();
+          checkoutState = args.checkout;
+          return rpcResult(checkoutView());
         default:
           throw new Error(`unexpected tool ${tool}`);
       }

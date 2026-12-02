@@ -6,19 +6,22 @@ service, API credentials from Shopify, or a Shopify enablement request.
 
 ## How the agent reaches the store
 
-| Piece             | Value                                                                                         |
-| ----------------- | --------------------------------------------------------------------------------------------- |
-| Store endpoint    | `https://{shop}.myshopify.com/api/ucp/mcp` (JSON-RPC 2.0, `tools/call`)                       |
-| Store profile     | `https://{shop}.myshopify.com/.well-known/ucp`                                                |
-| Our agent profile | `{SHOPIFY_APP_URL}/api/ucp/agent-profile` (served by this app)                                |
-| Auth tier         | **Anonymous** (unsigned profile): catalog, cart and ask work. Checkout and order tools don't. |
-| UCP version       | `2026-08-25`                                                                                  |
+| Piece             | Value                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| Store endpoint    | `https://{shop}.myshopify.com/api/ucp/mcp` (JSON-RPC 2.0, `tools/call`)               |
+| Store profile     | `https://{shop}.myshopify.com/.well-known/ucp`                                        |
+| Our agent profile | `{SHOPIFY_APP_URL}/api/ucp/agent-profile` (served by this app)                        |
+| Auth tier         | **Anonymous** (unsigned profile): catalog, cart, ask and create/update checkout work. |
+| UCP version       | `2026-08-25`                                                                          |
 
 Tools used: `search_catalog`, `get_product` (Storefront Catalog MCP),
-`ask_business` (Ask MCP) and `create_cart`, `get_cart`, `update_cart` (Cart
-MCP). Our profile declares `dev.ucp.shopping.catalog.search`,
+`ask_business` (Ask MCP), `create_cart`, `get_cart`, `update_cart` (Cart
+MCP) and `create_checkout`, `update_checkout` (Checkout MCP). Our profile
+declares `dev.ucp.shopping.catalog.search`,
 `dev.ucp.shopping.catalog.lookup`, `dev.shopify.catalog`,
-`dev.ucp.shopping.cart` and `dev.ucp.common.ask`; see
+`dev.ucp.shopping.cart`, `dev.ucp.shopping.checkout`,
+`dev.ucp.shopping.fulfillment`, `dev.ucp.shopping.discount` and
+`dev.ucp.common.ask`; see
 `app/lib/ucp-profile.server.ts`. A tool whose capability isn't declared
 returns "Tool not found". After changing the profile, Shopify may keep using
 the cached old one for a few minutes.
@@ -73,7 +76,33 @@ Confirmed on the dev store on 2026-12-01 (Anonymous tier):
   `cart_not_found`; the app then starts a new cart on the next add.
 - Carts expire after about 30 days. `continue_url`
   (`https://{shop}/cart/c/…`) opens the cart in the store and leads to
-  checkout. There are no checkout tools in this tier.
+  checkout.
+
+## Checkouts
+
+Confirmed on the dev store on 2026-12-02 (Anonymous tier; the profile
+declares `dev.ucp.shopping.checkout`, `dev.ucp.shopping.fulfillment` and
+`dev.ucp.shopping.discount`):
+
+- `create_checkout` with `{ "cart_id": "…", "line_items": [] }` returns the
+  cart's checkout. Calling it again returns the same checkout with the cart's
+  current items. A new checkout is `incomplete` with errors
+  `buyer_identity_contact_method_required` and `delivery_address_required`.
+- `update_checkout` replaces the checkout: send `line_items` (with line IDs),
+  `buyer.email`, `discounts.codes` and `fulfillment.methods[0]` with
+  `type: "shipping"`, `line_item_ids` and a `destinations` address
+  (`street_address`, `address_locality`, `address_region`, `postal_code`,
+  `address_country`, names). Region names are accepted ("Karnataka" → `KA`).
+  A cart change clears the buyer and address.
+- With email and address the status becomes `ready_for_complete`, with
+  shipping options in `fulfillment.methods[].groups[].options` (chosen with
+  `{ id, selected_option_id }`), totals with display labels and a
+  `checkout_summary` message that must be shown to the buyer.
+- An unknown discount code is a `discount_code_invalid` warning.
+- `complete_checkout` isn't used: the Anonymous tier doesn't allow it, and
+  the shopper pays on the store's checkout page (`continue_url`).
+- After deploying a profile change, Shopify may serve the old profile for a
+  few minutes ("Tool not found").
 
 Try it from a terminal:
 

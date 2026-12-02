@@ -5,7 +5,8 @@
  * - Sends this agent's profile URL in `meta.ucp-agent.profile` on every call,
  *   as Shopify requires for capability negotiation.
  * - Unsigned, unauthenticated requests (Anonymous tier). Enough for catalog,
- *   cart and ask; not for checkout or orders.
+ *   cart, ask and create/get/update checkout; not for complete_checkout or
+ *   orders.
  * - Rate limits aren't published: on HTTP 429 we honour `Retry-After` once if
  *   the wait is short, otherwise we fail with UcpRateLimitedError.
  *
@@ -36,7 +37,16 @@ export interface UcpClient {
   callTool<T = unknown>(
     name: string,
     args: Record<string, unknown>,
+    options?: CallToolOptions,
   ): Promise<T>;
+}
+
+export interface CallToolOptions {
+  /**
+   * Sent as `meta["idempotency-key"]` on state-changing checkout calls, as
+   * the UCP CLI does. A retry after HTTP 429 reuses the same key.
+   */
+  idempotencyKey?: string;
 }
 
 export class UcpError extends Error {
@@ -70,6 +80,8 @@ export interface UcpBusinessMessage {
   type?: string;
   code?: string;
   content?: string;
+  /** JSONPath of the field the message is about, e.g. "$.buyer.phone_number". */
+  path?: string;
 }
 
 /**
@@ -141,6 +153,25 @@ interface JsonRpcResponse {
   error?: { code?: number; message?: string; data?: unknown };
 }
 
+/**
+ * Logs what Shopify Support needs to trace a 429: tool, Retry-After and the
+ * response's request IDs. Header values only from this fixed list; no
+ * request body (cart IDs, shopper details) and no cookies.
+ */
+function logRateLimited(tool: string, response: Response) {
+  const header = (name: string) => response.headers.get(name) ?? undefined;
+  logger.warn("ucp.rate_limited", {
+    tool,
+    status: response.status,
+    retryAfter: header("retry-after"),
+    requestId: header("x-request-id"),
+    cfRay: header("cf-ray"),
+    date: header("date"),
+    dataCenter: header("x-dc"),
+    apiVersion: header("x-shopify-ucp-mcp-api-version"),
+  });
+}
+
 export function createUcpClient(config: UcpClientConfig): UcpClient {
   if (!SHOP_DOMAIN_PATTERN.test(config.shopDomain)) {
     throw new UcpError("shopDomain must be a bare domain without protocol");
@@ -180,7 +211,11 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
   }
 
   return {
-    async callTool<T>(name: string, args: Record<string, unknown>) {
+    async callTool<T>(
+      name: string,
+      args: Record<string, unknown>,
+      options?: CallToolOptions,
+    ) {
       const body = JSON.stringify({
         jsonrpc: "2.0",
         id: randomUUID(),
@@ -189,7 +224,12 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
           name,
           arguments: {
             ...args,
-            meta: { "ucp-agent": { profile: config.agentProfileUrl } },
+            meta: {
+              "ucp-agent": { profile: config.agentProfileUrl },
+              ...(options?.idempotencyKey
+                ? { "idempotency-key": options.idempotencyKey }
+                : {}),
+            },
           },
         },
       });
@@ -198,6 +238,7 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
       let response = await post(name, body);
 
       if (response.status === 429) {
+        logRateLimited(name, response);
         const retryAfterMs = parseRetryAfter(
           response.headers.get("Retry-After"),
         );
@@ -208,6 +249,7 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
         await sleep(retryAfterMs);
         response = await post(name, body);
         if (response.status === 429) {
+          logRateLimited(name, response);
           throw new UcpRateLimitedError(
             parseRetryAfter(response.headers.get("Retry-After")),
           );

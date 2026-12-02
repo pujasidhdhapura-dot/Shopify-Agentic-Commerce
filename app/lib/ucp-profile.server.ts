@@ -8,10 +8,12 @@
  *
  * Capability names, versions, spec and schema URLs are copied from the dev
  * store's published profile (UCP 2026-08-25). Only capabilities the app uses
- * are declared: catalog (Phase 2), ask (Phase 2) and cart (Phase 3).
+ * are declared: catalog and ask (Phase 2), cart (Phase 3), checkout with the
+ * fulfillment and discount extensions (Phase 4).
  *
  * This profile is unsigned (no signing keys), which places requests in the
- * Anonymous tier: catalog, cart and ask work; checkout and order tools don't.
+ * Anonymous tier: catalog, cart, ask and create/get/update checkout work.
+ * complete_checkout and the order tools need the Token tier and aren't used.
  */
 export const UCP_VERSION = "2026-08-25";
 
@@ -69,6 +71,29 @@ export const AGENT_PROFILE = {
           version: UCP_VERSION,
           spec: ucp("specification/shopping/cart/"),
           schema: ucp("schemas/shopping/cart.json"),
+        },
+      ],
+      "dev.ucp.shopping.checkout": [
+        {
+          version: UCP_VERSION,
+          spec: ucp("specification/shopping/checkout/"),
+          schema: ucp("schemas/shopping/checkout.json"),
+        },
+      ],
+      "dev.ucp.shopping.fulfillment": [
+        {
+          version: UCP_VERSION,
+          spec: ucp("specification/shopping/extensions/fulfillment/"),
+          schema: ucp("schemas/shopping/fulfillment.json"),
+          extends: ["dev.ucp.shopping.checkout", "dev.ucp.shopping.cart"],
+        },
+      ],
+      "dev.ucp.shopping.discount": [
+        {
+          version: UCP_VERSION,
+          spec: ucp("specification/shopping/extensions/discount/"),
+          schema: ucp("schemas/shopping/discount.json"),
+          extends: ["dev.ucp.shopping.checkout", "dev.ucp.shopping.cart"],
         },
       ],
       "dev.ucp.common.ask": [

@@ -15,9 +15,10 @@ export default function Index() {
         <s-paragraph>
           Test the shopping agent here. It searches this store&apos;s catalog,
           answers store questions and builds a cart through the store&apos;s UCP
-          endpoint. Checkout opens the store&apos;s own checkout. Shoppers use
-          the same agent through the storefront chat bubble: enable it in the
-          theme editor under App embeds.
+          endpoint. Checkout collects the shipping details, shows the
+          store&apos;s totals for review and then opens the store&apos;s own
+          checkout to pay. Shoppers use the same agent through the storefront
+          chat bubble: enable it in the theme editor under App embeds.
         </s-paragraph>
         <ChatPanel />
       </s-section>
@@ -32,8 +33,7 @@ export default function Index() {
             Phase 3: cart + checkout link hand-off — done
           </s-list-item>
           <s-list-item>
-            Phase 4: in-agent checkout (needs Signed or Token tier) — not
-            started
+            Phase 4: checkout step (details, shipping, discount, review) — done
           </s-list-item>
           <s-list-item>Phase 5: order tracking — not started</s-list-item>
         </s-unordered-list>
