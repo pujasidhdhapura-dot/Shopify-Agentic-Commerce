@@ -14,11 +14,14 @@ service, API credentials from Shopify, or a Shopify enablement request.
 | Auth tier         | **Anonymous** (unsigned profile): catalog, cart and ask work. Checkout and order tools don't. |
 | UCP version       | `2026-08-25`                                                                                  |
 
-Tools used in Phase 2: `search_catalog`, `get_product` (Storefront Catalog
-MCP) and `ask_business` (Ask MCP). Our profile declares
-`dev.ucp.shopping.catalog.search`, `dev.ucp.shopping.catalog.lookup`,
-`dev.shopify.catalog` and `dev.ucp.common.ask`; see
-`app/lib/ucp-profile.server.ts`.
+Tools used: `search_catalog`, `get_product` (Storefront Catalog MCP),
+`ask_business` (Ask MCP) and `create_cart`, `get_cart`, `update_cart` (Cart
+MCP). Our profile declares `dev.ucp.shopping.catalog.search`,
+`dev.ucp.shopping.catalog.lookup`, `dev.shopify.catalog`,
+`dev.ucp.shopping.cart` and `dev.ucp.common.ask`; see
+`app/lib/ucp-profile.server.ts`. A tool whose capability isn't declared
+returns "Tool not found". After changing the profile, Shopify may keep using
+the cached old one for a few minutes.
 
 Confirmed on 2026-11-30 (and by Shopify Support):
 
@@ -55,6 +58,33 @@ curl https://<your-tunnel-domain>/api/ucp/agent-profile
 Shopify fetches this URL on every request (it may cache it for a few
 minutes). If you set `UCP_AGENT_PROFILE_URL`, it overrides the default.
 
+## Carts
+
+Confirmed on the dev store on 2026-12-01 (Anonymous tier):
+
+- Line items reference variants:
+  `{ "item": { "id": "gid://shopify/ProductVariant/…" }, "quantity": 1 }`.
+- `update_cart` replaces **all** lines, so the app reads the cart first and
+  sends the full list, keeping existing line IDs.
+- Unavailable items are dropped and reported in `messages` (for example
+  `merchandise_out_of_stock`, even when the catalog said the product was
+  available). The app shows these warnings to the shopper.
+- An unknown or expired cart returns an error result with code
+  `cart_not_found`; the app then starts a new cart on the next add.
+- Carts expire after about 30 days. `continue_url`
+  (`https://{shop}/cart/c/…`) opens the cart in the store and leads to
+  checkout. There are no checkout tools in this tier.
+
+Try it from a terminal:
+
+```sh
+ucp cart create --business https://<shop>.myshopify.com \
+  --set '/line_items=[{"item":{"id":"gid://shopify/ProductVariant/<id>"},"quantity":1}]'
+```
+
+To finish a test order on a dev store, enable Shopify's **Bogus Gateway**
+(Settings → Payments) and pay with its test card numbers.
+
 ## Store answers for `ask_business`
 
 `ask_business` answers from the store's policies, products and **Knowledge
@@ -73,6 +103,15 @@ with tool calling. Set three variables in `.env`:
 | Gemini API free tier    | `https://generativelanguage.googleapis.com/v1beta/openai` | key from Google AI Studio | Recommended. Free-tier prompts may be used by Google: test data only. |
 | Groq free tier          | `https://api.groq.com/openai/v1`                          | key from the Groq console | Fast backup option.                                                   |
 | Ollama (local, offline) | `http://localhost:11434/v1`                               | leave empty               | Small models only on this laptop; slower, less reliable tool use.     |
+
+`LLM_FALLBACK_MODEL` (optional) is a second model on the same provider,
+used straight away when `LLM_MODEL` is rate limited (HTTP 429). On Groq's
+free tier each model has its own quota (1,000 requests per day and 8,000
+tokens per minute at the time of writing), so
+`LLM_MODEL=openai/gpt-oss-120b` with `LLM_FALLBACK_MODEL=qwen/qwen3.8-27b`
+roughly doubles capacity. A typical cart request uses about 4,000 tokens on
+gpt-oss-120b and about 6,000 on qwen (it writes out its reasoning, which the
+app strips from replies).
 
 `LLM_MODEL` is the provider's model ID. Copy a current one that supports
 tool/function calling from the provider's model list; model names change

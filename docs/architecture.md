@@ -27,20 +27,24 @@ Storefront (shopper's browser)                 App server (Node, React Router)
 ──────────────────────────────                 ─────────────────────────────────────────
 App embed "Shopping assistant"
   extensions/agent-chat (vanilla JS)
-  └─ POST /apps/agent/chat ──Shopify app proxy (signs request)──▶ routes/proxy.chat.ts
+  ├─ POST /apps/agent/chat ──Shopify app proxy (signs request)──▶ routes/proxy.chat.ts
+  └─ POST /apps/agent/cart ──Shopify app proxy (signs request)──▶ routes/proxy.cart.ts
                                                   └─ authenticate.public.appProxy
 Shopify admin iframe                                    │
   app._index.tsx → ChatPanel                            │
-  └─ POST /api/chat (App Bridge session token) ─▶ routes/api.chat.ts
+  ├─ POST /api/chat (App Bridge session token) ─▶ routes/api.chat.ts
+  └─ POST /api/cart (App Bridge session token) ─▶ routes/api.cart.ts
                                                   └─ authenticate.admin
                                                         ▼
-                                          lib/chat-handler.server.ts
-                                            ├─ zod validation, rate limit
-                                            └─ lib/agent-orchestrator.server.ts
-                                                  ├─ lib/llm.server.ts ──▶ OpenAI-compatible LLM (optional)
-                                                  └─ services/catalog, ask
-                                                        └─ services/ucp-client.server.ts
-                                                              └─▶ https://{shop}/api/ucp/mcp
+                                   lib/chat-handler.server.ts    lib/cart-handler.server.ts
+                                     ├─ zod validation, rate limit  (buttons: no LLM)
+                                     └─ lib/agent-orchestrator.server.ts      │
+                                           ├─ lib/llm.server.ts ──▶ OpenAI-compatible LLM (optional)
+                                           └─ services/catalog, ask, cart, checkout ◀──┘
+                                                 └─ services/ucp-client.server.ts
+                                                       └─▶ https://{shop}/api/ucp/mcp
+
+Shopper presses Checkout ──▶ cart continue_url (https://{shop}/cart/c/…) ──▶ Shopify checkout
 
 Shopify (UCP negotiation) ──GET──▶ routes/api.ucp.agent-profile.ts
 Shopify ──webhook──▶ routes/api.webhooks.orders.ts (HMAC-verified, not subscribed)
@@ -56,13 +60,24 @@ Shopify ──webhook──▶ routes/api.webhooks.orders.ts (HMAC-verified, not
 | -------------------------------------------- | --------------------------------- | ----------------------------------------------------------------- |
 | `POST /api/chat`                             | `routes/api.chat.ts`              | Admin test panel; `authenticate.admin`; agent reply + products    |
 | `POST /apps/agent/chat` → `POST /proxy/chat` | `routes/proxy.chat.ts`            | Storefront widget; `authenticate.public.appProxy`; same handler   |
+| `POST /api/cart`                             | `routes/api.cart.ts`              | Admin panel cart buttons; `authenticate.admin`                    |
+| `POST /apps/agent/cart` → `POST /proxy/cart` | `routes/proxy.cart.ts`            | Storefront cart buttons; `authenticate.public.appProxy`           |
 | `GET /api/ucp/agent-profile`                 | `routes/api.ucp.agent-profile.ts` | Public UCP 2026-08-25 agent profile                               |
 | `POST /api/webhooks/orders`                  | `routes/api.webhooks.orders.ts`   | HMAC-verified via `authenticate.webhook`, then 200, no processing |
 
-Chat request: `{ message, sessionId?, history? }`. App proxies strip cookies,
-so the widget keeps the anonymous session ID and the last 10 messages in
-`sessionStorage` and sends them each time. Reply:
-`{ status: "ok", mode: "llm" | "search_only", message, products, sessionId }`.
+Chat request: `{ message, sessionId?, history?, cartId? }`. App proxies strip
+cookies, so the widget keeps the anonymous session ID, the last 10 messages
+and the cart in `sessionStorage` and sends them each time. Reply:
+`{ status: "ok", mode: "llm" | "search_only", message, products, sessionId, cart? }`.
+`cart` is present only when the turn read or changed the cart (`null` means
+it expired). `checkoutUrl` is present when the shopper asked to check out: the
+storefront widget navigates there (the admin panel shows a link). It is always
+the cart's verified checkout link, never a URL written by the model.
+
+Cart request: `{ action: "get", cartId }`, `{ action: "add", cartId?, variantId, quantity? }`
+or `{ action: "update", cartId, lineId, quantity }` (0 removes). Reply:
+`{ status: "ok", cart }` with lines, totals, store warnings and a
+`checkoutUrl`. An expired cart returns 404 `cart_not_found`.
 
 ## UCP / MCP integration
 
@@ -93,9 +108,9 @@ See [ucp-setup.md](ucp-setup.md) for setup and verification.
    password, API-key, authorization, cookie and buyer contact fields, and
    masks `Bearer …` strings. Routes log identifiers and sizes, never message
    text or webhook payloads.
-4. **Explicit buyer confirmation before checkout.** Checkout is created only
-   after the buyer confirms items, total and currency. The buyer is then handed
-   to Shopify checkout. `ENABLE_DIRECT_CHECKOUT` must stay `false`, and env
+4. **The buyer confirms on Shopify checkout.** The app never creates or
+   completes a checkout itself: the shopper presses Checkout, reviews items,
+   total and currency on the store's checkout page, and pays there. `ENABLE_DIRECT_CHECKOUT` must stay `false`, and env
    validation rejects `true`.
 5. **Verify every webhook.** All webhook routes use `authenticate.webhook`,
    which verifies the HMAC signature against the app's client secret.
@@ -103,10 +118,18 @@ See [ucp-setup.md](ucp-setup.md) for setup and verification.
    authority and must not be linked to buyer identity or payment data.
 7. **Authenticate every chat request.** The admin route requires a valid
    session token; the storefront route requires a valid app proxy signature,
-   and only then trusts the `shop` parameter. Neither route changes store
-   data. Both are rate limited per client.
-8. **Untrusted text stays text.** The widget renders replies with
-   `textContent`, never `innerHTML`, and only links http(s) URLs.
+   and only then trusts the `shop` parameter. The same applies to the cart
+   routes. No route changes store settings or products; the cart routes
+   change only the shopper's own anonymous cart. All are rate limited per
+   client.
+8. **The cart ID stays out of the model and the logs.** It contains the
+   cart's access key. The browser holds it, the server attaches it to UCP
+   calls, and the model sees only item titles, variant IDs, quantities and
+   totals.
+9. **Checkout links go only to the store.** A cart's `continue_url` is shown
+   only when it is https on the shop's own domain.
+10. **Untrusted text stays text.** The widget renders replies with
+    `textContent`, never `innerHTML`, and only links http(s) URLs.
 
 ## Planned phases
 
@@ -114,7 +137,7 @@ See [ucp-setup.md](ucp-setup.md) for setup and verification.
 | ------------ | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | 1 (done)     | Foundation: app scaffold, env, logger, session, placeholder routes, tests, docs      | `lib/*`, `routes/api.*`                                                      |
 | 2 (done)     | UCP client, agent profile, catalog search, Ask, LLM loop, app proxy, storefront chat | `ucp-client`, `catalog`, `ask`, `llm`, `proxy.chat`, `extensions/agent-chat` |
-| 3            | Cart creation and updates (Cart MCP), checkout link hand-off                         | `cart.server.ts`                                                             |
+| 3 (done)     | Cart creation and updates (Cart MCP), add-to-cart buttons, checkout link hand-off    | `cart`, `checkout`, `cart-handler`, `proxy.cart`, `widget/agent-chat.js`     |
 | 4            | Checkout MCP, after explicit buyer confirmation (needs Signed or Token tier)         | `checkout.server.ts`                                                         |
 | 5            | Order tracking (UCP order status and order webhooks)                                 | `order.server.ts`, `api.webhooks.orders.ts`                                  |
 | 6 (optional) | Direct checkout, only if the merchant supports it and it is explicitly enabled       | `checkout.server.ts`, env flag                                               |

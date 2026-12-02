@@ -98,6 +98,8 @@ export const envSchema = z
     ),
     LLM_API_KEY: optionalString,
     LLM_MODEL: optionalString,
+    /** Optional second model, tried when LLM_MODEL is rate limited (429). */
+    LLM_FALLBACK_MODEL: optionalString,
 
     // Shopify signs webhooks with the app's client secret (SHOPIFY_API_SECRET),
     // and `authenticate.webhook` uses that. This is reserved for non-Shopify

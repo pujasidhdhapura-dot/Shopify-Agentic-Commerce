@@ -119,6 +119,11 @@ describe("handleChatRequest", () => {
       "Invalid enum value",
     ],
     [
+      "bad cart ID",
+      { message: "hi", cartId: "https://evil.example/cart" },
+      "cartId must be",
+    ],
+    [
       "too much history",
       {
         message: "hi",

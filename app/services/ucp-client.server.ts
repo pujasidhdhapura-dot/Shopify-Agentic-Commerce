@@ -65,16 +65,56 @@ export class UcpRateLimitedError extends UcpError {
   }
 }
 
-/** JSON-RPC error, or a tool result flagged `isError`. */
+/** A business message from a UCP result (`messages[]`). */
+export interface UcpBusinessMessage {
+  type?: string;
+  code?: string;
+  content?: string;
+}
+
+/**
+ * JSON-RPC error, or a tool result flagged `isError`. For the latter,
+ * `messages` holds the business's messages (e.g. code `cart_not_found`).
+ */
 export class UcpToolError extends UcpError {
   readonly tool: string;
   readonly code: number | undefined;
-  constructor(tool: string, message: string, code?: number) {
+  readonly messages: UcpBusinessMessage[];
+  constructor(
+    tool: string,
+    message: string,
+    code?: number,
+    messages: UcpBusinessMessage[] = [],
+  ) {
     super(`${tool}: ${message}`);
     this.name = "UcpToolError";
     this.tool = tool;
     this.code = code;
+    this.messages = messages;
   }
+
+  hasMessageCode(code: string): boolean {
+    return this.messages.some((m) => m.code === code);
+  }
+}
+
+/** Business messages from an error result's structured or text content. */
+function errorMessages(result: NonNullable<JsonRpcResponse["result"]>) {
+  let source: unknown = result.structuredContent;
+  if (!source) {
+    const text = result.content?.find((c) => c.type === "text")?.text;
+    try {
+      source = text ? JSON.parse(text) : undefined;
+    } catch {
+      source = undefined;
+    }
+  }
+  const messages = (source as { messages?: unknown } | undefined)?.messages;
+  return Array.isArray(messages)
+    ? messages.filter(
+        (m): m is UcpBusinessMessage => Boolean(m) && typeof m === "object",
+      )
+    : [];
 }
 
 const SHOP_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i;
@@ -207,8 +247,16 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
         throw new UcpToolError(name, "response had no result");
       }
       if (result.isError) {
-        const text = result.content?.find((c) => c.type === "text")?.text;
-        throw new UcpToolError(name, text ?? "the tool reported an error");
+        const messages = errorMessages(result);
+        const text =
+          messages.find((m) => m.content)?.content ??
+          result.content?.find((c) => c.type === "text")?.text?.slice(0, 300);
+        throw new UcpToolError(
+          name,
+          text ?? "the tool reported an error",
+          undefined,
+          messages,
+        );
       }
       return result.structuredContent as T;
     },

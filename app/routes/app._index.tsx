@@ -13,10 +13,11 @@ export default function Index() {
     <s-page heading="Agentic Commerce Agent">
       <s-section heading="Agent chat (staff test panel)">
         <s-paragraph>
-          Test the shopping agent here. It searches this store&apos;s catalog
-          and answers store questions through the store&apos;s UCP endpoint.
-          Shoppers use the same agent through the storefront chat bubble: enable
-          it in the theme editor under App embeds.
+          Test the shopping agent here. It searches this store&apos;s catalog,
+          answers store questions and builds a cart through the store&apos;s UCP
+          endpoint. Checkout opens the store&apos;s own checkout. Shoppers use
+          the same agent through the storefront chat bubble: enable it in the
+          theme editor under App embeds.
         </s-paragraph>
         <ChatPanel />
       </s-section>
@@ -27,8 +28,13 @@ export default function Index() {
           <s-list-item>
             Phase 2: AI catalog search + storefront chat — done
           </s-list-item>
-          <s-list-item>Phase 3: cart — not started</s-list-item>
-          <s-list-item>Phase 4: checkout handoff — not started</s-list-item>
+          <s-list-item>
+            Phase 3: cart + checkout link hand-off — done
+          </s-list-item>
+          <s-list-item>
+            Phase 4: in-agent checkout (needs Signed or Token tier) — not
+            started
+          </s-list-item>
           <s-list-item>Phase 5: order tracking — not started</s-list-item>
         </s-unordered-list>
       </s-section>

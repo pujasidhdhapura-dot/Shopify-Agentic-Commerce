@@ -10,10 +10,12 @@ roadmap:
 4. Hand the buyer to Shopify checkout to approve payment.
 5. Track order status after purchase.
 
-**Current status: Phase 2 done (step 1).** Shoppers chat with the assistant on
-the storefront; it searches the catalog and answers store questions (shipping,
-returns) through the store's own UCP endpoint, optionally driven by a free
-AI model. Carts, checkout and orders come next. See
+**Current status: Phase 3 done (steps 1, 2 and 4).** Shoppers chat with the
+assistant on the storefront; it searches the catalog, answers store questions
+(shipping, returns) and builds a cart through the store's own UCP endpoint,
+optionally driven by a free AI model. **Checkout** hands the cart to the
+store's own checkout page, where the shopper pays. In-agent checkout and
+order tracking come next. See
 [What's implemented](#whats-implemented) and
 [What's deferred](#whats-intentionally-deferred).
 
@@ -109,16 +111,17 @@ shopify app dev --tunnel-url https://<your-ngrok-domain>:3000
 
 ## Scripts
 
-| Command             | What it does                          |
-| ------------------- | ------------------------------------- |
-| `npm run dev`       | Shopify dev server with tunnel        |
-| `npm run typecheck` | React Router typegen + `tsc --noEmit` |
-| `npm run lint`      | ESLint                                |
-| `npm test`          | Vitest unit tests (no network)        |
-| `npm run build`     | Production build                      |
-| `npm run verify`    | typecheck → lint → test → build       |
+| Command                | What it does                                           |
+| ---------------------- | ------------------------------------------------------ |
+| `npm run dev`          | Shopify dev server with tunnel                         |
+| `npm run typecheck`    | React Router typegen + `tsc --noEmit`                  |
+| `npm run lint`         | ESLint                                                 |
+| `npm test`             | Vitest unit tests (no network)                         |
+| `npm run build`        | Production build                                       |
+| `npm run build:widget` | Minify `widget/agent-chat.js` into the theme extension |
+| `npm run verify`       | typecheck → lint → test → widget check → build         |
 
-## Try the agent (Phase 2)
+## Try the agent
 
 1. Start the app (`npm run dev`, or the ngrok variant above). After this
    phase's config changes, approve the updated scopes (`write_app_proxy`)
@@ -136,8 +139,36 @@ shopify app dev --tunnel-url https://<your-ngrok-domain>:3000
 5. **Store answers:** add facts under Sales channels → Agentic → Sources →
    Knowledge Base so questions like "what's your return policy?" have
    answers.
+6. **Cart:** press **Add to cart** on a product card (pick the option first
+   if there are several), or ask "add 2 of those to my cart". The cart shows
+   at the top of the chat with −/+/× controls and a **Checkout** button that
+   opens the store's checkout. On the dev store, pay with Shopify's
+   **Bogus Gateway** (Settings → Payments) so no real money moves.
 
 ## What's implemented
+
+Phase 3 (cart):
+
+- `app/services/cart.server.ts`: `create_cart`, `get_cart`, `update_cart`
+  (full replacement), `addToCart` (merges quantities, starts a new cart when
+  the old one expired) and `setLineQuantity`. Store warnings (e.g. sold out)
+  are passed to the shopper.
+- `app/services/checkout.server.ts`: checkout hand-off. The cart's
+  `continue_url` is only used when it's https on the shop's own domain.
+- Agent tools `add_to_cart`, `update_cart_item`, `view_cart`,
+  `go_to_checkout`. The browser keeps the cart ID; the server attaches it to
+  tool calls and the model never sees it.
+- "Take me to checkout": the storefront goes straight to the store's checkout.
+  A message that only asks to check out skips the model (instant, no tokens);
+  "add X and checkout" adds X first, then redirects.
+- Rate-limit resilience: optional `LLM_FALLBACK_MODEL` is used at once when
+  the main model returns 429; retries wait up to 10 s; tool definitions and
+  search results sent to the model are kept compact.
+- `POST /api/cart` (admin) and `POST /apps/agent/cart` → `/proxy/cart`
+  (storefront): the "Add to cart" buttons and cart controls, no AI involved.
+  Rate limited to 60 changes per 5 minutes per client.
+- Widget source moved to `widget/agent-chat.js`; `npm run build:widget`
+  writes the minified extension asset (Theme Check's 10 KB limit).
 
 Phase 2:
 
@@ -165,13 +196,13 @@ Phase 2:
   chat bubble and product cards.
 
 From Phase 1: env validation, redacting logger, HMAC-verified
-`/api/webhooks/orders` (not subscribed yet), placeholder services for cart,
-checkout and orders.
+`/api/webhooks/orders` (not subscribed yet), placeholder service for orders.
 
 ## What's intentionally deferred
 
-- Cart (Phase 3): Cart MCP `create_cart` / `update_cart`, with the cart's
-  checkout link as the hand-off to Shopify checkout.
+- The UCP cart is separate from the theme's own cart: items the assistant
+  adds appear in the theme's cart icon only after the shopper opens
+  Checkout.
 - Checkout MCP and order tools need the Signed or Token tier; the Anonymous
   tier doesn't include them. Order tracking (Phase 5) will use order webhooks
   and Shopify's order status page unless we move to a higher tier.
@@ -186,11 +217,13 @@ checkout and orders.
 ```
 app/
 ├── routes/        app UI routes, api.* and proxy.* resource routes, webhooks
-├── services/      UCP client, catalog, ask; cart/checkout/order placeholders
+├── services/      UCP client, catalog, ask, cart, checkout hand-off; order placeholder
 ├── lib/           env, logger, LLM client, orchestrator, chat handler, money
 └── components/    ChatPanel.tsx (admin test panel, client)
 extensions/
 └── agent-chat/    theme app extension: storefront chat bubble (app embed)
+widget/            readable source of the bubble's JavaScript (npm run build:widget)
+scripts/           build-widget.mjs
 docs/              architecture.md, ucp-setup.md
 tests/             Vitest unit tests (no network)
 ```

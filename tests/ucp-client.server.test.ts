@@ -108,6 +108,41 @@ describe("createUcpClient", () => {
     ).rejects.toBeInstanceOf(UcpToolError);
   });
 
+  it("keeps the business message codes from isError results", async () => {
+    const structuredContent = {
+      messages: [
+        {
+          type: "error",
+          code: "cart_not_found",
+          content: "The requested cart does not exist",
+        },
+      ],
+    };
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              isError: true,
+              content: [
+                { type: "text", text: JSON.stringify(structuredContent) },
+              ],
+            },
+          }),
+        ),
+    );
+    const error = await client(fetchMock as typeof fetch)
+      .callTool("get_cart", { id: "x" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UcpToolError);
+    expect((error as UcpToolError).hasMessageCode("cart_not_found")).toBe(true);
+    expect((error as UcpToolError).message).toBe(
+      "get_cart: The requested cart does not exist",
+    );
+  });
+
   it("treats redirects (e.g. a password page) and non-2xx as UcpHttpError", async () => {
     const fetchMock = vi.fn(
       async () =>

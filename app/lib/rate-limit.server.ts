@@ -47,3 +47,9 @@ export const chatRateLimiter = createRateLimiter({
   limit: 20,
   windowMs: 5 * 60 * 1000,
 });
+
+/** Cart button clicks: 60 per 5 minutes per client. No LLM cost. */
+export const cartRateLimiter = createRateLimiter({
+  limit: 60,
+  windowMs: 5 * 60 * 1000,
+});

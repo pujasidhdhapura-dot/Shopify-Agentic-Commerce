@@ -2,6 +2,7 @@
   id="agent-chat-root"
   class="agent-chat"
   data-endpoint="/apps/agent/chat"
+  data-cart-endpoint="/apps/agent/cart"
   data-title="{{ block.settings.title | escape }}"
   data-greeting="{{ block.settings.greeting | escape }}"
   data-placeholder="{{ 'agent_chat.placeholder' | t | escape }}"
@@ -11,6 +12,15 @@
   data-thinking-label="{{ 'agent_chat.thinking' | t | escape }}"
   data-error-label="{{ 'agent_chat.error' | t | escape }}"
   data-sold-out-label="{{ 'agent_chat.sold_out' | t | escape }}"
+  data-add-label="{{ 'agent_chat.add_to_cart' | t | escape }}"
+  data-variant-label="{{ 'agent_chat.variant' | t | escape }}"
+  data-cart-label="{{ 'agent_chat.cart' | t | escape }}"
+  data-checkout-label="{{ 'agent_chat.checkout' | t | escape }}"
+  data-increase-label="{{ 'agent_chat.increase' | t | escape }}"
+  data-decrease-label="{{ 'agent_chat.decrease' | t | escape }}"
+  data-remove-label="{{ 'agent_chat.remove' | t | escape }}"
+  data-updating-cart-label="{{ 'agent_chat.updating_cart' | t | escape }}"
+  data-redirecting-label="{{ 'agent_chat.redirecting' | t | escape }}"
   style="--agent-chat-accent: {{ block.settings.accent_color }};"
 ></div>
 

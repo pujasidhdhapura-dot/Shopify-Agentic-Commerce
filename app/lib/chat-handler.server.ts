@@ -18,6 +18,8 @@ import {
 } from "../services/ucp-client.server";
 
 export type ChatErrorCode =
+  | "cart_not_found"
+  | "cart_error"
   | "invalid_json"
   | "invalid_request"
   | "method_not_allowed"
@@ -72,6 +74,7 @@ export function createChatDeps(shopDomain: string): ChatDeps {
       ? createLlmClient({
           baseUrl: env.LLM_BASE_URL!,
           model: env.LLM_MODEL!,
+          fallbackModel: env.LLM_FALLBACK_MODEL,
           apiKey: env.LLM_API_KEY,
         })
       : null,
@@ -130,6 +133,7 @@ export async function handleChatRequest({
         sessionId,
         message: parsed.data.message,
         history: parsed.data.history,
+        cartId: parsed.data.cartId,
       },
       { shopDomain, ucp: resolved.ucp, llm: resolved.llm },
     );

@@ -1,32 +1,41 @@
 /**
- * Checkout creation and buyer handoff (PLACEHOLDER — Phase 4).
+ * Checkout handoff (Phase 3).
  *
- * Security rules for the implementation:
- *   - Require explicit buyer confirmation (items, total, currency) before
- *     creating a checkout.
- *   - Hand the buyer to Shopify checkout (the checkout's continue URL) to
- *     review and pay. This app never collects or handles card data.
- *   - Direct (in-agent) checkout stays disabled; ENABLE_DIRECT_CHECKOUT must
- *     remain false until a later phase explicitly implements it.
+ * This app's unsigned agent profile is in UCP's Anonymous tier, which has no
+ * checkout tools. The shopper finishes on the store's own checkout instead:
+ * the cart's `continue_url` (https://{shop}/cart/c/…) opens the cart in the
+ * store, and the shopper reviews and pays there. This app never collects or
+ * handles payment data.
  *
- * TODO(phase 4): implement checkout creation from a cart via the UCP client.
+ * In-agent checkout (create_checkout / complete_checkout) needs a signed or
+ * token tier and stays disabled: ENABLE_DIRECT_CHECKOUT must remain false.
  */
-import { NotImplementedError } from "../lib/errors.server";
+import type { Cart } from "./cart.server";
 
-export interface CreateCheckoutInput {
-  cartId: string;
-  /** Must be true; set only after the buyer explicitly confirmed. */
-  buyerConfirmed: boolean;
+/**
+ * The checkout link for a cart, or null when the cart is empty or the URL
+ * doesn't point to the store itself (https only). Guards against sending
+ * shoppers to an unexpected site.
+ */
+export function checkoutUrlFor(cart: Cart, shopDomain: string): string | null {
+  if (cart.lines.length === 0 || !cart.continueUrl) return null;
+  try {
+    const url = new URL(cart.continueUrl);
+    return url.protocol === "https:" &&
+      url.hostname.toLowerCase() === shopDomain.toLowerCase()
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
 }
 
-export interface CheckoutHandoff {
-  checkoutId: string;
-  /** Shopify-hosted URL where the buyer reviews and pays. */
-  continueUrl: string;
-}
+/** Cart as sent to the browser: the raw continue URL is replaced by the checked checkout link. */
+export type CartView = Omit<Cart, "continueUrl"> & {
+  checkoutUrl: string | null;
+};
 
-export async function createCheckoutHandoff(
-  _input: CreateCheckoutInput,
-): Promise<CheckoutHandoff> {
-  throw new NotImplementedError("checkout.createHandoff", "Phase 4");
+export function toCartView(cart: Cart, shopDomain: string): CartView {
+  const { continueUrl: _continueUrl, ...rest } = cart;
+  return { ...rest, checkoutUrl: checkoutUrlFor(cart, shopDomain) };
 }

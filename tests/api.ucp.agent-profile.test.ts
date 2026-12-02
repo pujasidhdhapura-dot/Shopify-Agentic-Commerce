@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loader } from "../app/routes/api.ucp.agent-profile";
 
 describe("GET /api/ucp/agent-profile", () => {
-  it("serves a UCP 2026-08-25 profile with the capabilities Phase 2 uses", async () => {
+  it("serves a UCP 2026-08-25 profile with the catalog, ask and cart capabilities", async () => {
     const response = loader();
 
     expect(response.status).toBe(200);
@@ -24,6 +24,7 @@ describe("GET /api/ucp/agent-profile", () => {
     expect(Object.keys(body.ucp.capabilities).sort()).toEqual([
       "dev.shopify.catalog",
       "dev.ucp.common.ask",
+      "dev.ucp.shopping.cart",
       "dev.ucp.shopping.catalog.lookup",
       "dev.ucp.shopping.catalog.search",
     ]);

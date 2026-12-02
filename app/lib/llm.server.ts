@@ -8,9 +8,14 @@
  * change only.
  *
  * The API key is sent as a Bearer token and never logged.
+ *
+ * Rate limits: on HTTP 429 the client switches to `fallbackModel` (if set)
+ * straight away. Providers such as Groq give each model its own quota. If
+ * that is also busy, it waits for Retry-After (max 10 s) and tries once more.
  */
 import type { FetchLike } from "../services/ucp-client.server";
 import { parseRetryAfter } from "../services/ucp-client.server";
+import { logger } from "./logger.server";
 
 export interface LlmToolCall {
   id: string;
@@ -36,6 +41,8 @@ export interface LlmToolDefinition {
 export interface LlmCompletion {
   content: string | null;
   toolCalls: LlmToolCall[];
+  /** The model that answered (differs from `model` after a fallback). */
+  model?: string;
 }
 
 export interface LlmClient {
@@ -48,27 +55,69 @@ export interface LlmClient {
 export interface LlmClientConfig {
   baseUrl: string;
   model: string;
+  /** Second model on the same provider, used when `model` returns 429. */
+  fallbackModel?: string;
   apiKey?: string;
   timeoutMs?: number;
   temperature?: number;
   fetch?: FetchLike;
-  /** Wait before the single retry on 429/5xx (default 1500 ms, max 5000). */
+  /** Wait before the retry on 429/5xx without Retry-After (default 1500 ms, max 10000). */
   retryDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
 
 /** Statuses worth one retry: rate limit and transient server overload. */
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
-const MAX_RETRY_DELAY_MS = 5_000;
+const MAX_RETRY_DELAY_MS = 10_000;
+
+/**
+ * Some reasoning models (e.g. Qwen 3 on Groq) put their reasoning in the
+ * reply as <think>…</think>. Shoppers must never see it.
+ */
+export function stripReasoning(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/i, "")
+    .trim();
+}
 
 export class LlmError extends Error {
   readonly status: number | undefined;
-  constructor(message: string, status?: number) {
+  /** Provider's error code, e.g. "tool_use_failed" or "rate_limit_exceeded". */
+  readonly code: string | undefined;
+  constructor(message: string, status?: number, code?: string) {
     super(message);
     this.name = "LlmError";
     this.status = status;
+    this.code = code;
   }
 }
+
+/**
+ * The provider's short error code from an error body
+ * (`{"error": {"code": "tool_use_failed", ...}}`). Only the code is kept:
+ * the rest of the body can echo request content.
+ */
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.clone().json()) as {
+      error?: { code?: unknown };
+    };
+    const code = body?.error?.code;
+    return typeof code === "string" && /^[a-z0-9_.-]{1,64}$/i.test(code)
+      ? code
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The model wrote a tool call that doesn't match the tool's schema (Groq
+ * returns 400 `tool_use_failed`). Generation is random, so a second try
+ * usually works.
+ */
+const TOOL_USE_FAILED = "tool_use_failed";
 
 interface ChatCompletionResponse {
   choices?: Array<{
@@ -95,7 +144,6 @@ export function createLlmClient(config: LlmClientConfig): LlmClient {
       if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
 
       const body: Record<string, unknown> = {
-        model: config.model,
         messages,
         temperature: config.temperature ?? 0.3,
       };
@@ -104,12 +152,12 @@ export function createLlmClient(config: LlmClientConfig): LlmClient {
         body.tool_choice = "auto";
       }
 
-      const send = async (): Promise<Response> => {
+      const send = async (model: string): Promise<Response> => {
         try {
           return await doFetch(url, {
             method: "POST",
             headers,
-            body: JSON.stringify(body),
+            body: JSON.stringify({ model, ...body }),
             signal: AbortSignal.timeout(timeoutMs),
           });
         } catch (error) {
@@ -124,8 +172,35 @@ export function createLlmClient(config: LlmClientConfig): LlmClient {
         }
       };
 
-      let response = await send();
-      // Free tiers often return 429/503 briefly: retry once after a short wait.
+      let model = config.model;
+      let response = await send(model);
+
+      // Bad tool call from the model: try once more (on the fallback model
+      // if there is one, since it may format tool calls better).
+      if (
+        response.status === 400 &&
+        (await errorCode(response)) === TOOL_USE_FAILED
+      ) {
+        logger.warn("llm.tool_use_failed.retrying", { model });
+        model = config.fallbackModel ?? model;
+        response = await send(model);
+      }
+
+      // Rate limited: the fallback model has its own quota, try it at once.
+      if (
+        response.status === 429 &&
+        config.fallbackModel &&
+        config.fallbackModel !== model
+      ) {
+        logger.warn("llm.rate_limited.using_fallback_model", {
+          model,
+          fallbackModel: config.fallbackModel,
+        });
+        model = config.fallbackModel;
+        response = await send(model);
+      }
+
+      // Still 429/5xx: free tiers often recover within seconds. Wait once.
       if (RETRYABLE_STATUSES.has(response.status)) {
         const wait = Math.min(
           parseRetryAfter(response.headers.get("Retry-After")) ??
@@ -134,16 +209,18 @@ export function createLlmClient(config: LlmClientConfig): LlmClient {
           MAX_RETRY_DELAY_MS,
         );
         await sleep(wait);
-        response = await send();
+        response = await send(model);
       }
 
       if (!response.ok) {
         // Don't echo the provider's body: it can contain request details.
+        // Only its short error code is kept, for the logs.
         throw new LlmError(
           response.status === 429
             ? "The language model is rate limiting requests (HTTP 429)"
             : `The language model returned HTTP ${response.status}`,
           response.status,
+          await errorCode(response),
         );
       }
 
@@ -158,7 +235,11 @@ export function createLlmClient(config: LlmClientConfig): LlmClient {
       if (!message) throw new LlmError("The language model returned no reply");
 
       return {
-        content: message.content ?? null,
+        model,
+        content:
+          typeof message.content === "string"
+            ? stripReasoning(message.content) || null
+            : null,
         toolCalls: (message.tool_calls ?? []).filter(
           (call) => call?.type === "function" && call.function?.name,
         ),

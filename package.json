@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "build": "react-router build",
+    "build:widget": "node scripts/build-widget.mjs",
     "dev": "shopify app dev",
     "config:link": "shopify app config link",
     "generate": "shopify app generate",
@@ -21,7 +22,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "format:check": "prettier --check app tests docs README.md",
-    "verify": "npm run typecheck && npm run lint && npm run test && npm run build"
+    "verify": "npm run typecheck && npm run lint && npm run test && node scripts/build-widget.mjs --check && npm run build"
   },
   "type": "module",
   "engines": {

@@ -7,8 +7,8 @@
  * https://shopify.dev/docs/agents/profiles.
  *
  * Capability names, versions, spec and schema URLs are copied from the dev
- * store's published profile (UCP 2026-08-25). Only capabilities this phase
- * uses are declared; add `dev.ucp.shopping.cart` in Phase 3.
+ * store's published profile (UCP 2026-08-25). Only capabilities the app uses
+ * are declared: catalog (Phase 2), ask (Phase 2) and cart (Phase 3).
  *
  * This profile is unsigned (no signing keys), which places requests in the
  * Anonymous tier: catalog, cart and ask work; checkout and order tools don't.
@@ -62,6 +62,13 @@ export const AGENT_PROFILE = {
             "dev.ucp.shopping.catalog.search",
             "dev.ucp.shopping.catalog.lookup",
           ],
+        },
+      ],
+      "dev.ucp.shopping.cart": [
+        {
+          version: UCP_VERSION,
+          spec: ucp("specification/shopping/cart/"),
+          schema: ucp("schemas/shopping/cart.json"),
         },
       ],
       "dev.ucp.common.ask": [

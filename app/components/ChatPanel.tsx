@@ -1,6 +1,7 @@
 /**
- * Admin test panel for the agent: talks to POST /api/chat (App Bridge adds
- * the session token to the request) and renders replies with product cards.
+ * Admin test panel for the agent: talks to POST /api/chat and /api/cart
+ * (App Bridge adds the session token to the requests) and renders replies
+ * with product cards, "Add to cart" buttons and the cart.
  *
  * All commerce logic stays on the server. Never put secrets or server-only
  * imports in this file: it ships to the browser.
@@ -8,21 +9,50 @@
 import { useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
+interface Price {
+  formatted: string;
+}
+
 interface ProductCard {
   id: string;
   title: string;
   url: string;
   imageUrl: string | null;
   imageAlt: string | null;
-  priceMin: { formatted: string } | null;
+  priceMin: Price | null;
   available: boolean;
+  variants?: Array<{
+    id: string;
+    title: string;
+    price: Price | null;
+    available: boolean;
+  }>;
 }
+
+interface CartLine {
+  id: string;
+  title: string;
+  quantity: number;
+  total: Price | null;
+}
+
+interface CartView {
+  id: string;
+  lines: CartLine[];
+  itemCount: number;
+  total: Price | null;
+  warnings: string[];
+  checkoutUrl: string | null;
+}
+
+const MAX_QUANTITY = 10;
 
 export interface ChatMessage {
   id: string;
   role: "user" | "agent";
   text: string;
   products?: ProductCard[];
+  checkoutUrl?: string;
 }
 
 interface ChatApiSuccess {
@@ -32,6 +62,9 @@ interface ChatApiSuccess {
   message: string;
   sessionId: string;
   products: ProductCard[];
+  cart?: CartView | null;
+  /** Set when the shopper asked to check out. */
+  checkoutUrl?: string;
 }
 
 interface ChatApiError {
@@ -41,12 +74,75 @@ interface ChatApiError {
 
 export interface ChatPanelProps {
   endpoint?: string;
+  cartEndpoint?: string;
 }
 
 let messageCounter = 0;
 const nextId = () => `msg-${Date.now()}-${messageCounter++}`;
 
-export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => null)) as
+    (T & { status: "ok" }) | ChatApiError | null;
+  if (!response.ok || !data || data.status === "error") {
+    const apiError = data && "error" in data ? data.error : undefined;
+    throw Object.assign(
+      new Error(apiError?.message ?? `Request failed (${response.status}).`),
+      { code: apiError?.code },
+    );
+  }
+  return data as T;
+}
+
+function BuyControls({
+  product,
+  disabled,
+  onAdd,
+}: {
+  product: ProductCard;
+  disabled: boolean;
+  onAdd: (variantId: string) => void;
+}) {
+  const variants = (product.variants ?? []).filter((v) => v.available);
+  const [variantId, setVariantId] = useState(variants[0]?.id ?? "");
+  if (!product.available || variants.length === 0) return null;
+  return (
+    <div style={styles.buy}>
+      {variants.length > 1 && (
+        <select
+          aria-label={`Option: ${product.title}`}
+          value={variantId}
+          onChange={(event) => setVariantId(event.target.value)}
+          style={styles.select}
+        >
+          {variants.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.title}
+              {v.price ? ` · ${v.price.formatted}` : ""}
+            </option>
+          ))}
+        </select>
+      )}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onAdd(variantId)}
+        style={styles.smallButton}
+      >
+        Add to cart
+      </button>
+    </div>
+  );
+}
+
+export function ChatPanel({
+  endpoint = "/api/chat",
+  cartEndpoint = "/api/cart",
+}: ChatPanelProps) {
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -55,6 +151,37 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [mode, setMode] = useState<string | null>(null);
+  const [cart, setCart] = useState<CartView | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+
+  async function cartAction(body: Record<string, unknown>) {
+    if (cartBusy) return;
+    setError(null);
+    setCartBusy(true);
+    try {
+      const data = await postJson<{ cart: CartView }>(cartEndpoint, {
+        ...body,
+        ...(cart && body.action === "add" ? { cartId: cart.id } : {}),
+      });
+      setCart(data.cart);
+    } catch (caught) {
+      if ((caught as { code?: string }).code === "cart_not_found") {
+        setCart(null);
+      }
+      setError(caught instanceof Error ? caught.message : "Request failed.");
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  const updateLine = (line: CartLine, quantity: number) =>
+    cart &&
+    cartAction({
+      action: "update",
+      cartId: cart.id,
+      lineId: line.id,
+      quantity: Math.max(0, Math.min(quantity, MAX_QUANTITY)),
+    });
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,22 +202,15 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
     setDraft("");
 
     try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, sessionId, history }),
+      const reply = await postJson<ChatApiSuccess>(endpoint, {
+        message: text,
+        sessionId,
+        history,
+        ...(cart ? { cartId: cart.id } : {}),
       });
-      const body = (await response.json().catch(() => null)) as
-        ChatApiSuccess | ChatApiError | null;
-
-      if (!response.ok || !body || body.status === "error") {
-        const apiMessage =
-          body && "error" in body ? body.error?.message : undefined;
-        throw new Error(apiMessage ?? `Request failed (${response.status}).`);
-      }
-
-      const reply = body as ChatApiSuccess;
       setSessionId(reply.sessionId);
+      // `cart` is only present when the agent read or changed the cart.
+      if (reply.cart !== undefined) setCart(reply.cart);
       setMode(reply.llmFailed ? "llm_failed" : reply.mode);
       setMessages((current) => [
         ...current,
@@ -99,6 +219,7 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
           role: "agent",
           text: reply.message,
           products: reply.products,
+          checkoutUrl: reply.checkoutUrl,
         },
       ]);
     } catch (caught) {
@@ -111,6 +232,68 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
 
   return (
     <div style={styles.container}>
+      {cart && (cart.lines.length > 0 || cart.warnings.length > 0) && (
+        <section aria-label="Cart" style={styles.cart}>
+          <strong>
+            Cart · {cart.itemCount} item{cart.itemCount === 1 ? "" : "s"}
+            {cart.total ? ` · ${cart.total.formatted}` : ""}
+          </strong>
+          <ul style={styles.ul}>
+            {cart.lines.map((line) => (
+              <li key={line.id} style={styles.cartLine}>
+                <span style={{ flex: 1 }}>{line.title}</span>
+                <button
+                  type="button"
+                  aria-label={`Decrease quantity: ${line.title}`}
+                  disabled={cartBusy}
+                  onClick={() => updateLine(line, line.quantity - 1)}
+                  style={styles.qtyButton}
+                >
+                  −
+                </button>
+                <span>{line.quantity}</span>
+                <button
+                  type="button"
+                  aria-label={`Increase quantity: ${line.title}`}
+                  disabled={cartBusy || line.quantity >= MAX_QUANTITY}
+                  onClick={() => updateLine(line, line.quantity + 1)}
+                  style={styles.qtyButton}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove: ${line.title}`}
+                  disabled={cartBusy}
+                  onClick={() => updateLine(line, 0)}
+                  style={styles.qtyButton}
+                >
+                  ×
+                </button>
+                <span style={styles.linePrice}>
+                  {line.total?.formatted ?? ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {cart.warnings.map((warning) => (
+            <p key={warning} style={styles.warning}>
+              {warning}
+            </p>
+          ))}
+          {cart.checkoutUrl && (
+            <a
+              href={cart.checkoutUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={styles.checkout}
+            >
+              Checkout (opens the store)
+            </a>
+          )}
+        </section>
+      )}
+
       <div style={styles.list} aria-live="polite" aria-busy={isLoading}>
         {messages.length === 0 ? (
           <p style={styles.empty}>No messages yet. Say hello to the agent.</p>
@@ -126,29 +309,59 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
               >
                 <strong>{message.role === "user" ? "You" : "Agent"}:</strong>{" "}
                 {message.text}
+                {message.checkoutUrl && (
+                  // The admin panel stays in the admin: on the storefront the
+                  // widget redirects; here staff open checkout in a new tab.
+                  <div>
+                    <a
+                      href={message.checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        ...styles.checkout,
+                        display: "inline-block",
+                        marginTop: 8,
+                      }}
+                    >
+                      Go to checkout (storefront redirects automatically)
+                    </a>
+                  </div>
+                )}
                 {message.products && message.products.length > 0 && (
                   <div style={styles.cards}>
                     {message.products.map((product) => (
-                      <a
-                        key={product.id}
-                        href={product.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={styles.card}
-                      >
-                        {product.imageUrl && (
-                          <img
-                            src={product.imageUrl}
-                            alt={product.imageAlt ?? ""}
-                            style={styles.cardImage}
-                          />
-                        )}
-                        <span style={styles.cardTitle}>{product.title}</span>
-                        <span>
-                          {product.priceMin?.formatted ?? ""}
-                          {!product.available && " · Sold out"}
-                        </span>
-                      </a>
+                      <div key={product.id} style={styles.card}>
+                        <a
+                          href={product.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={styles.cardLink}
+                        >
+                          {product.imageUrl && (
+                            <img
+                              src={product.imageUrl}
+                              alt={product.imageAlt ?? ""}
+                              style={styles.cardImage}
+                            />
+                          )}
+                          <span style={styles.cardTitle}>{product.title}</span>
+                          <span>
+                            {product.priceMin?.formatted ?? ""}
+                            {!product.available && " · Sold out"}
+                          </span>
+                        </a>
+                        <BuyControls
+                          product={product}
+                          disabled={cartBusy}
+                          onAdd={(variantId) =>
+                            cartAction({
+                              action: "add",
+                              variantId,
+                              quantity: 1,
+                            })
+                          }
+                        />
+                      </div>
                     ))}
                   </div>
                 )}
@@ -157,6 +370,7 @@ export function ChatPanel({ endpoint = "/api/chat" }: ChatPanelProps) {
           </ul>
         )}
         {isLoading && <p style={styles.status}>Agent is thinking…</p>}
+        {cartBusy && <p style={styles.status}>Updating cart…</p>}
         {mode && (
           <p style={styles.status}>
             Mode:{" "}
@@ -225,13 +439,68 @@ const styles = {
   card: {
     display: "flex",
     flexDirection: "column",
-    gap: 4,
+    gap: 6,
     padding: 8,
     border: "1px solid #e1e3e5",
     borderRadius: 8,
+    background: "#ffffff",
+  },
+  cardLink: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4,
     color: "inherit",
     textDecoration: "none",
+  },
+  buy: { display: "flex", flexDirection: "column", gap: 4 },
+  select: {
+    padding: "4px 6px",
+    borderRadius: 6,
+    border: "1px solid #8c9196",
+    font: "inherit",
+  },
+  smallButton: {
+    padding: "6px 10px",
+    borderRadius: 6,
+    border: "none",
+    background: "#303030",
+    color: "#ffffff",
+    font: "inherit",
+    cursor: "pointer",
+  },
+  cart: {
+    display: "grid",
+    gap: 8,
+    padding: 12,
+    border: "1px solid #d0d5dd",
+    borderRadius: 8,
     background: "#ffffff",
+  },
+  cartLine: { display: "flex", alignItems: "center", gap: 6 },
+  qtyButton: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    border: "1px solid #8c9196",
+    background: "#ffffff",
+    font: "inherit",
+    cursor: "pointer",
+  },
+  linePrice: { minWidth: 90, textAlign: "right", color: "#6d7175" },
+  warning: {
+    margin: 0,
+    padding: "6px 10px",
+    borderRadius: 6,
+    background: "#fff4e5",
+    color: "#6a3a00",
+  },
+  checkout: {
+    justifySelf: "start",
+    padding: "8px 16px",
+    borderRadius: 8,
+    background: "#303030",
+    color: "#ffffff",
+    textDecoration: "none",
   },
   cardImage: {
     width: "100%",

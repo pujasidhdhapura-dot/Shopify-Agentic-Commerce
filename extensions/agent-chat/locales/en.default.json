@@ -6,6 +6,15 @@
     "close": "Close shopping assistant",
     "thinking": "Thinking…",
     "error": "Sorry, something went wrong. Please try again.",
-    "sold_out": "Sold out"
+    "sold_out": "Sold out",
+    "add_to_cart": "Add to cart",
+    "variant": "Option",
+    "cart": "Cart",
+    "checkout": "Checkout",
+    "increase": "Increase quantity",
+    "decrease": "Decrease quantity",
+    "remove": "Remove",
+    "updating_cart": "Updating cart…",
+    "redirecting": "Taking you to checkout…"
   }
 }
