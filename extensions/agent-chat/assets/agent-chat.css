@@ -455,6 +455,47 @@
   color: #1d6b2f;
 }
 
+.agent-chat__discount-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-chat__discount-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 6px;
+  background: #ededed;
+  color: var(--agent-chat-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-chat__discount-badge::before {
+  content: "\1F3F7\FE0E";
+  font-weight: 400;
+}
+
+.agent-chat__discount-remove {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--agent-chat-muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.agent-chat__discount-remove:hover,
+.agent-chat__discount-remove:focus-visible {
+  color: var(--agent-chat-fg);
+  outline: 2px solid var(--agent-chat-accent);
+}
+
 .agent-chat__totals {
   display: grid;
   grid-template-columns: 1fr auto;

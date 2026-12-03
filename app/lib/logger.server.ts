@@ -67,6 +67,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   "address",
   "postalcode",
   "zip",
+  "buyerip", // Shopify-Buyer-IP, buyerIp
+  "clientip",
+  "forwardedfor", // X-Forwarded-For
   // Payment data (should never reach the app at all, but never log it either)
   "card",
   "cvv",

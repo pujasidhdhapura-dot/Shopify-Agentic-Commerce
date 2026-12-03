@@ -212,6 +212,7 @@ describe("createUcpClient", () => {
       .catch(() => undefined);
     expect(warn).toHaveBeenCalledWith("ucp.rate_limited", {
       tool: "create_checkout",
+      tier: "anonymous",
       status: 429,
       retryAfter: "379",
       requestId: "req-123",
@@ -304,6 +305,103 @@ describe("createUcpClient", () => {
     await expect(
       client(offline as typeof fetch).callTool("search_catalog", {}),
     ).rejects.toThrow(/could not reach the store/);
+  });
+});
+
+describe("createUcpClient Token tier", () => {
+  const tokens = (token = "tok-1") => ({
+    getToken: vi.fn(async () => token),
+    invalidate: vi.fn(),
+  });
+  const headersOf = (fetchMock: ReturnType<typeof vi.fn>, call = 0) =>
+    new Headers(
+      (fetchMock.mock.calls[call] as unknown as [string, RequestInit])[1]
+        .headers as Record<string, string>,
+    );
+
+  it("sends the bearer token and Shopify-Buyer-IP on every call", async () => {
+    const fetchMock = vi.fn(async () => rpcResult({}));
+    const auth = { tokens: tokens(), buyerIp: "203.0.113.7" };
+    await client(fetchMock as typeof fetch, { auth }).callTool("get_cart", {});
+    const headers = headersOf(fetchMock);
+    expect(headers.get("Authorization")).toBe("Bearer tok-1");
+    expect(headers.get("Shopify-Buyer-IP")).toBe("203.0.113.7");
+  });
+
+  it("stays anonymous without a valid buyer IP", async () => {
+    const fetchMock = vi.fn(async () => rpcResult({}));
+    const auth = { tokens: tokens(), buyerIp: "unknown" };
+    await client(fetchMock as typeof fetch, { auth }).callTool("get_cart", {});
+    expect(headersOf(fetchMock).get("Authorization")).toBeNull();
+    expect(auth.tokens.getToken).not.toHaveBeenCalled();
+  });
+
+  it("falls back to anonymous when no token can be fetched", async () => {
+    const fetchMock = vi.fn(async () => rpcResult({}));
+    const auth = {
+      tokens: {
+        getToken: vi.fn(async () => {
+          throw new Error("down");
+        }),
+        invalidate: vi.fn(),
+      },
+      buyerIp: "203.0.113.7",
+    };
+    await client(fetchMock as typeof fetch, { auth }).callTool("get_cart", {});
+    const headers = headersOf(fetchMock);
+    expect(headers.get("Authorization")).toBeNull();
+    expect(headers.get("Shopify-Buyer-IP")).toBeNull();
+  });
+
+  it("renews the token once after HTTP 401", async () => {
+    const fetchMock = vi.fn(async () =>
+      fetchMock.mock.calls.length === 1
+        ? new Response(null, { status: 401 })
+        : rpcResult({ ok: true }),
+    );
+    const auth = { tokens: tokens(), buyerIp: "203.0.113.7" };
+    const result = await client(fetchMock as typeof fetch, { auth }).callTool(
+      "get_cart",
+      {},
+    );
+    expect(result).toEqual({ ok: true });
+    expect(auth.tokens.invalidate).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Token-tier waits per buyer and never logs the IP", async () => {
+    const cooldowns = new Map<string, number>();
+    const warn = vi.spyOn(logger, "warn");
+    const fetchMock = vi.fn(async () =>
+      fetchMock.mock.calls.length === 1
+        ? new Response(null, { status: 429, headers: { "Retry-After": "300" } })
+        : rpcResult({}),
+    );
+    const make = (buyerIp: string) =>
+      client(fetchMock as typeof fetch, {
+        cooldowns,
+        auth: { tokens: tokens(), buyerIp },
+      });
+
+    await expect(
+      make("203.0.113.7").callTool("update_checkout", {}),
+    ).rejects.toBeInstanceOf(UcpRateLimitedError);
+    // Same buyer: blocked without a request.
+    await expect(
+      make("203.0.113.7").callTool("update_checkout", {}),
+    ).rejects.toBeInstanceOf(UcpRateLimitedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Another buyer: goes through.
+    await make("198.51.100.2").callTool("update_checkout", {});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    expect([...cooldowns.keys()].join()).not.toContain("203.0.113.7");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("203.0.113.7");
+    expect(warn).toHaveBeenCalledWith(
+      "ucp.rate_limited",
+      expect.objectContaining({ tier: "token" }),
+    );
+    warn.mockRestore();
   });
 });
 

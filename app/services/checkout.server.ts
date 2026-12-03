@@ -281,7 +281,12 @@ export function mapCheckout(
     .map((t) => ({
       type: t.type!,
       label: t.display_text || t.type!,
-      amount: money(t.amount, currency)!,
+      // The store sends discounts as negative amounts (-2000); keep them
+      // positive so the UI adds a single "−" (it showed "--₹20.00").
+      amount: money(
+        t.type!.includes("discount") ? Math.abs(t.amount!) : t.amount,
+        currency,
+      )!,
     }))
     .filter((t) => t.amount);
 

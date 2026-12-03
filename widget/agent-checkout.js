@@ -325,17 +325,32 @@
         submit();
       });
       body.appendChild(discount);
+      // Codes as removable badges (like Shopify checkout); automatic
+      // discounts as text. The amount is in the totals below.
+      var badges = el("div", "agent-chat__discount-badges");
       (checkout.appliedDiscounts || []).forEach(function (d) {
-        body.appendChild(
-          el(
-            "p",
-            "agent-chat__discount-applied",
-            (d.code ? d.code + " · " : "") +
-              d.title +
-              (d.amount ? " · −" + d.amount.formatted : ""),
-          ),
-        );
+        if (!d.code) {
+          badges.appendChild(
+            el(
+              "p",
+              "agent-chat__discount-applied",
+              d.title + (d.amount ? " · −" + d.amount.formatted : ""),
+            ),
+          );
+          return;
+        }
+        var badge = el("span", "agent-chat__discount-badge", d.code);
+        // Update replaces the checkout: sending no code removes it.
+        var x = button("×", "agent-chat__discount-remove", function () {
+          if (busy) return;
+          discountCode = "";
+          submit();
+        });
+        x.setAttribute("aria-label", label("remove", "Remove") + " " + d.code);
+        badge.appendChild(x);
+        badges.appendChild(badge);
       });
+      if (badges.firstChild) body.appendChild(badges);
       var warnings = notices(checkout.warnings, "agent-chat__cart-warning");
       if (warnings) body.appendChild(warnings);
 

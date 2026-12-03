@@ -8,6 +8,7 @@
  */
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
+import { buyerIpFrom } from "../lib/buyer-ip.server";
 import { handleCheckoutRequest } from "../lib/checkout-handler.server";
 import { chatError, methodNotAllowed } from "../lib/chat-handler.server";
 
@@ -30,5 +31,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     request,
     shopDomain: shop,
     clientKey: `ip:${clientIp}`,
+    buyerIp: buyerIpFrom(request),
   });
 };

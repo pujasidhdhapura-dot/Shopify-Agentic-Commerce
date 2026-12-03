@@ -88,6 +88,9 @@ export const envSchema = z
         .default(10000),
     ),
     ENABLE_DIRECT_CHECKOUT: booleanFlag,
+    // Token tier: Dev Dashboard -> Agents -> Agent identities. Both or neither.
+    SHOPIFY_AGENT_CLIENT_ID: optionalString,
+    SHOPIFY_AGENT_CLIENT_SECRET: optionalString,
 
     // --- LLM (any OpenAI-compatible chat completions API) ---
     // e.g. Gemini: https://generativelanguage.googleapis.com/v1beta/openai
@@ -113,6 +116,22 @@ export const envSchema = z
         path: ["ENABLE_DIRECT_CHECKOUT"],
         message:
           "must be false: direct checkout is not implemented. Buyers are handed off to Shopify checkout.",
+      });
+    }
+
+    if (
+      Boolean(env.SHOPIFY_AGENT_CLIENT_ID) !==
+      Boolean(env.SHOPIFY_AGENT_CLIENT_SECRET)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [
+          env.SHOPIFY_AGENT_CLIENT_ID
+            ? "SHOPIFY_AGENT_CLIENT_SECRET"
+            : "SHOPIFY_AGENT_CLIENT_ID",
+        ],
+        message:
+          "is required when the other agent credential is set (set SHOPIFY_AGENT_CLIENT_ID and SHOPIFY_AGENT_CLIENT_SECRET together, or neither)",
       });
     }
 
@@ -199,6 +218,13 @@ export function resetEnvCache(): void {
 /** True when an LLM is configured; otherwise the agent runs in search-only mode. */
 export function isLlmConfigured(env: Env): boolean {
   return Boolean(env.LLM_BASE_URL && env.LLM_MODEL);
+}
+
+/** True when Dev Dashboard agent credentials are set (Token tier). */
+export function isAgentTokenConfigured(env: Env): boolean {
+  return Boolean(
+    env.SHOPIFY_AGENT_CLIENT_ID && env.SHOPIFY_AGENT_CLIENT_SECRET,
+  );
 }
 
 /** The agent profile URL sent on every UCP request. */

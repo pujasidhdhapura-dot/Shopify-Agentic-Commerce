@@ -168,6 +168,10 @@ Phase 4 (checkout step):
   for the store's `Retry-After` before calling Checkout MCP again (Shopify
   Support: retrying during the wait makes it longer; we saw 379 s grow to
   2,475 s).
+- Token tier (optional): with `SHOPIFY_AGENT_CLIENT_ID` and
+  `SHOPIFY_AGENT_CLIENT_SECRET` set, every store call sends a bearer token
+  and the buyer's IP (`Shopify-Buyer-IP`) for higher rate limits; otherwise
+  calls stay Anonymous. See docs/ucp-setup.md.
 - Agent profile declares `dev.ucp.shopping.checkout` plus the fulfillment and
   discount extensions.
 - Widget: `widget/agent-checkout.js`, loaded only when the shopper presses

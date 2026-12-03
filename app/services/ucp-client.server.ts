@@ -4,17 +4,21 @@
  * - Plain JSON-RPC 2.0 over HTTPS (`tools/call`), one request per tool call.
  * - Sends this agent's profile URL in `meta.ucp-agent.profile` on every call,
  *   as Shopify requires for capability negotiation.
- * - Unsigned, unauthenticated requests (Anonymous tier). Enough for catalog,
- *   cart, ask and create/get/update checkout; not for complete_checkout or
- *   orders.
+ * - Token tier when `auth` is given (Dev Dashboard agent credentials and the
+ *   buyer's IP): `Authorization: Bearer` plus `Shopify-Buyer-IP` on every
+ *   call, for higher rate limits. Without `auth`, or when no token can be
+ *   fetched, requests are unauthenticated (Anonymous tier). Either tier is
+ *   enough for catalog, cart, ask and create/get/update checkout.
  * - Rate limits aren't published: on HTTP 429 we honour `Retry-After` once if
  *   the wait is short, otherwise we fail with UcpRateLimitedError.
  *
  * Docs: https://shopify.dev/docs/agents/catalog/storefront-catalog,
  * https://shopify.dev/docs/agents/profiles/auth-and-rate-limiting
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { logger } from "../lib/logger.server";
+import type { AgentTokenProvider } from "./agent-token.server";
 
 export type FetchLike = typeof fetch;
 
@@ -30,7 +34,20 @@ export interface UcpClientConfig {
   /** Where Retry-After waits are remembered. Defaults to one shared per process. */
   cooldowns?: Cooldowns;
   now?: () => number;
+  /** Token tier. Ignored (Anonymous tier) if `buyerIp` isn't a valid IP. */
+  auth?: UcpAuth;
 }
+
+export interface UcpAuth {
+  tokens: AgentTokenProvider;
+  /**
+   * IPv4/IPv6 address of the buyer the agent acts for, sent as
+   * `Shopify-Buyer-IP`. Never logged.
+   */
+  buyerIp: string;
+}
+
+export type UcpTier = "token" | "anonymous";
 
 /**
  * Remembers until when the store asked us to stop calling (Retry-After on
@@ -39,8 +56,8 @@ export interface UcpClientConfig {
  * window fail at once without reaching the store.
  *
  * In memory: fine for one server process. Several instances would need a
- * shared store. With the Token tier, limits may be per buyer; then the key
- * should include the buyer.
+ * shared store. Token-tier waits are kept per buyer (Shopify doesn't say
+ * whether the limit is per buyer), keyed by a hash of the buyer's IP.
  */
 export type Cooldowns = Map<string, number>;
 
@@ -186,10 +203,11 @@ interface JsonRpcResponse {
  * response's request IDs. Header values only from this fixed list; no
  * request body (cart IDs, shopper details) and no cookies.
  */
-function logRateLimited(tool: string, response: Response) {
+function logRateLimited(tool: string, tier: UcpTier, response: Response) {
   const header = (name: string) => response.headers.get(name) ?? undefined;
   logger.warn("ucp.rate_limited", {
     tool,
+    tier,
     status: response.status,
     retryAfter: header("retry-after"),
     requestId: header("x-request-id"),
@@ -210,13 +228,24 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
   const maxRetryAfterMs = config.maxRetryAfterMs ?? 5_000;
   const cooldowns = config.cooldowns ?? sharedCooldowns;
   const now = config.now ?? Date.now;
-  const cooldownKey = (tool: string) =>
-    `${config.shopDomain.toLowerCase()}:${toolGroup(tool)}`;
+  const auth =
+    config.auth && isIP(config.auth.buyerIp) ? config.auth : undefined;
+  // Not reversible to the IP; only used as a map key.
+  const buyerKey = auth
+    ? createHash("sha256").update(auth.buyerIp).digest("base64url").slice(0, 16)
+    : undefined;
+  const cooldownKey = (tool: string, tier: UcpTier) =>
+    `${config.shopDomain.toLowerCase()}:${toolGroup(tool)}` +
+    (tier === "token" ? `:buyer:${buyerKey}` : "");
 
   /** Remembers the wait and returns the error to throw. */
-  function rateLimited(tool: string, retryAfterMs: number | undefined) {
+  function rateLimited(
+    tool: string,
+    tier: UcpTier,
+    retryAfterMs: number | undefined,
+  ) {
     const waitMs = retryAfterMs ?? DEFAULT_COOLDOWN_MS;
-    const key = cooldownKey(tool);
+    const key = cooldownKey(tool, tier);
     cooldowns.set(key, Math.max(cooldowns.get(key) ?? 0, now() + waitMs));
     return new UcpRateLimitedError(waitMs);
   }
@@ -224,13 +253,40 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
     config.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  async function post(tool: string, body: string): Promise<Response> {
+  /** Token-tier headers, or null for Anonymous (no auth or no token). */
+  async function authHeaders(
+    tool: string,
+  ): Promise<Record<string, string> | null> {
+    if (!auth) return null;
+    try {
+      const token = await auth.tokens.getToken();
+      return {
+        Authorization: `Bearer ${token}`,
+        "Shopify-Buyer-IP": auth.buyerIp,
+      };
+    } catch (error) {
+      // Keep shopping working on the Anonymous tier.
+      logger.warn("ucp.token.unavailable", {
+        tool,
+        errorName: error instanceof Error ? error.name : "unknown",
+        status: (error as { status?: number }).status,
+      });
+      return null;
+    }
+  }
+
+  async function post(
+    tool: string,
+    body: string,
+    extraHeaders: Record<string, string> | null,
+  ): Promise<Response> {
     try {
       return await doFetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...extraHeaders,
         },
         body,
         // A redirect here usually means the storefront is unreachable
@@ -274,35 +330,52 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
         },
       });
 
+      let headers = await authHeaders(name);
+      const tier: UcpTier = headers ? "token" : "anonymous";
+
       // Still inside the store's Retry-After window: don't call again.
-      const blockedUntil = cooldowns.get(cooldownKey(name)) ?? 0;
+      const blockedUntil = cooldowns.get(cooldownKey(name, tier)) ?? 0;
       const remainingMs = blockedUntil - now();
       if (remainingMs > 0) {
         logger.debug("ucp.rate_limited.skipped", {
           tool: name,
+          tier,
           remainingMs,
         });
         throw new UcpRateLimitedError(remainingMs);
       }
 
       const started = Date.now();
-      let response = await post(name, body);
+      let response = await post(name, body, headers);
+
+      // Token revoked or expired early: fetch a new one and retry once.
+      if (response.status === 401 && auth && headers) {
+        logger.warn("ucp.token.rejected", { tool: name });
+        auth.tokens.invalidate();
+        headers = await authHeaders(name);
+        if (headers) response = await post(name, body, headers);
+      }
 
       if (response.status === 429) {
-        logRateLimited(name, response);
+        logRateLimited(name, tier, response);
         const retryAfterMs = parseRetryAfter(
           response.headers.get("Retry-After"),
         );
         if (retryAfterMs === undefined || retryAfterMs > maxRetryAfterMs) {
-          throw rateLimited(name, retryAfterMs);
+          throw rateLimited(name, tier, retryAfterMs);
         }
-        logger.warn("ucp.rate_limited.retrying", { tool: name, retryAfterMs });
+        logger.warn("ucp.rate_limited.retrying", {
+          tool: name,
+          tier,
+          retryAfterMs,
+        });
         await sleep(retryAfterMs);
-        response = await post(name, body);
+        response = await post(name, body, headers);
         if (response.status === 429) {
-          logRateLimited(name, response);
+          logRateLimited(name, tier, response);
           throw rateLimited(
             name,
+            tier,
             parseRetryAfter(response.headers.get("Retry-After")),
           );
         }
@@ -325,6 +398,7 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
       logger.debug("ucp.tool.called", {
         shop: config.shopDomain,
         tool: name,
+        tier,
         durationMs: Date.now() - started,
       });
 

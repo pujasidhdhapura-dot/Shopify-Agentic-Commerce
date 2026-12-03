@@ -99,7 +99,8 @@ checkout (`create_checkout` + `update_checkout`); the browser keeps
 `cart_empty` / `checkout_error`, 429, 503 (with the store's `Retry-After`).
 
 After a 429 the UCP client remembers the store's `Retry-After` per shop and
-MCP server (checkout, cart, catalog) and fails calls in that window without
+MCP server (checkout, cart, catalog), and per buyer on the Token tier, and
+fails calls in that window without
 reaching the store; Shopify Support confirmed that retrying during the wait
 makes it longer.
 
@@ -112,10 +113,13 @@ makes it longer.
 - **Agent profile:** `app/lib/ucp-profile.server.ts`, served publicly. Its URL
   goes in `meta.ucp-agent.profile` on every call; Shopify intersects it with
   the store's `/.well-known/ucp` and exposes tools for the overlap.
-- **Tier:** Anonymous (unsigned). Catalog, cart, ask and create/get/update
-  checkout. `complete_checkout` and orders need the Token tier. The Signed tier
-  needs an ECDSA P-256 key in the profile and RFC 9421 request signatures;
-  the Token tier needs Dev Dashboard credentials. Neither is needed yet.
+- **Tier:** Token when `SHOPIFY_AGENT_CLIENT_ID`/`SECRET` are set and the
+  request has a valid buyer IP: a bearer token from Dev Dashboard
+  credentials plus `Shopify-Buyer-IP` on every call, for higher rate limits.
+  Otherwise Anonymous (unsigned). Both allow catalog, cart, ask and
+  create/get/update checkout. `complete_checkout` needs a purchase
+  permission and orders need `read_global_api_orders`; neither is used. See
+  docs/ucp-setup.md.
 - **LLM:** optional, any OpenAI-compatible API. Tool results go back to the
   model as compact JSON, and the system prompt treats them as data, not
   instructions. At most 4 tool rounds and 3 calls per round.
@@ -155,13 +159,18 @@ See [ucp-setup.md](ucp-setup.md) for setup and verification.
    totals. The checkout ID (also an access key) is handled the same way:
    kept in the browser's memory only for the checkout step, never stored,
    logged or shown to the model.
-9. **Shopper details go only to the store.** The checkout step's email,
-   name, phone and address are posted to the checkout endpoint and passed
-   to the store's UCP checkout. They are never sent to the model, logged,
-   saved in the database or kept in browser storage.
-10. **Checkout links go only to the store.** A cart's or checkout's `continue_url` is shown
+9. **Agent credentials and buyer IPs stay on the server.** The agent client
+   secret and its bearer token live in `.env` and server memory only, never
+   in theme or extension code, never logged. The buyer IP is sent only as
+   `Shopify-Buyer-IP` to the store's UCP endpoint; it is never logged or
+   stored (Token-tier rate-limit waits are keyed by a hash of it).
+10. **Shopper details go only to the store.** The checkout step's email,
+    name, phone and address are posted to the checkout endpoint and passed
+    to the store's UCP checkout. They are never sent to the model, logged,
+    saved in the database or kept in browser storage.
+11. **Checkout links go only to the store.** A cart's or checkout's `continue_url` is shown
     only when it is https on the shop's own domain.
-11. **Untrusted text stays text.** The widget renders replies with
+12. **Untrusted text stays text.** The widget renders replies with
     `textContent`, never `innerHTML`, and only links http(s) URLs.
 
 ## Planned phases

@@ -235,7 +235,8 @@ export function fakeCartStore(shopDomain = "dev-store.myshopify.com") {
       totals: [
         { type: "subtotal", amount: subtotal, display_text: "Subtotal" },
         ...(discount
-          ? [{ type: "discount", amount: discount, display_text: "Discount" }]
+          ? // Negative, as the live store sends it.
+            [{ type: "discount", amount: -discount, display_text: "Discount" }]
           : []),
         ...(destination
           ? [

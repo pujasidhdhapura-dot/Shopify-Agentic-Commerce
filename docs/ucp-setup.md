@@ -6,13 +6,13 @@ service, API credentials from Shopify, or a Shopify enablement request.
 
 ## How the agent reaches the store
 
-| Piece             | Value                                                                                 |
-| ----------------- | ------------------------------------------------------------------------------------- |
-| Store endpoint    | `https://{shop}.myshopify.com/api/ucp/mcp` (JSON-RPC 2.0, `tools/call`)               |
-| Store profile     | `https://{shop}.myshopify.com/.well-known/ucp`                                        |
-| Our agent profile | `{SHOPIFY_APP_URL}/api/ucp/agent-profile` (served by this app)                        |
-| Auth tier         | **Anonymous** (unsigned profile): catalog, cart, ask and create/update checkout work. |
-| UCP version       | `2026-08-25`                                                                          |
+| Piece             | Value                                                                          |
+| ----------------- | ------------------------------------------------------------------------------ |
+| Store endpoint    | `https://{shop}.myshopify.com/api/ucp/mcp` (JSON-RPC 2.0, `tools/call`)        |
+| Store profile     | `https://{shop}.myshopify.com/.well-known/ucp`                                 |
+| Our agent profile | `{SHOPIFY_APP_URL}/api/ucp/agent-profile` (served by this app)                 |
+| Auth tier         | **Token** when agent credentials are set (see below), otherwise **Anonymous**. |
+| UCP version       | `2026-08-25`                                                                   |
 
 Tools used: `search_catalog`, `get_product` (Storefront Catalog MCP),
 `ask_business` (Ask MCP), `create_cart`, `get_cart`, `update_cart` (Cart
@@ -33,10 +33,49 @@ Confirmed on 2026-11-30 (and by Shopify Support):
   can't find their products. That's why we call the store directly.
 - Rate limits aren't published. The client honours `Retry-After` on 429.
 
+### Token tier (higher rate limits)
+
+1. In [Dev Dashboard](https://dev.shopify.com/dashboard/): **Agents → Agent
+   identities → New identity**. (Shopify's tutorial still says "Catalogs →
+   Get an API key"; it's the same credential.)
+2. Put the client ID and secret in `.env` (never commit it, never put them
+   in theme or extension code):
+
+   ```bash
+   SHOPIFY_AGENT_CLIENT_ID=...
+   SHOPIFY_AGENT_CLIENT_SECRET=...
+   ```
+
+3. Restart `shopify app dev`.
+
+The app exchanges them at `POST https://api.shopify.com/auth/access_token`
+(`grant_type: client_credentials`) for a JWT that lasts about 60 minutes,
+keeps it in memory and renews it 5 minutes before it expires (or after a
+401). Every `tools/call` then sends `Authorization: Bearer …` and
+`Shopify-Buyer-IP` (`app/services/agent-token.server.ts`,
+`app/lib/buyer-ip.server.ts`).
+
+- **Buyer IP:** the first address in `X-Forwarded-For`. Through the app
+  proxy that is the shopper (confirmed by Shopify Support, 2026-12-03); in
+  the admin test panel it is the staff member. It is checked to be a valid
+  IPv4/IPv6 address and never logged or stored.
+- **Fallbacks:** no credentials, no valid buyer IP, or the token endpoint
+  unreachable → the call goes out on the Anonymous tier, as before. A
+  Token-tier call without a buyer IP would fail with HTTP 422, so calls with
+  no buyer present (e.g. future webhook jobs) must stay Anonymous or Signed.
+- **All tools** on `/api/ucp/mcp` use the token (catalog, cart, checkout,
+  ask), per Shopify Support.
+- Shopify doesn't say whether Token-tier limits are per buyer, so the app
+  remembers `Retry-After` per shop, MCP server **and buyer** (keyed by a hash
+  of the IP) on the Token tier, and per shop and MCP server on Anonymous.
+- Logs (`ucp.tool.called`, `ucp.rate_limited`) include `tier` so you can see
+  which tier a call used.
+
 Docs: [Storefront Catalog](https://shopify.dev/docs/agents/catalog/storefront-catalog),
 [Ask MCP](https://shopify.dev/docs/agents/ask),
 [Agent profiles](https://shopify.dev/docs/agents/profiles),
-[Auth and rate limiting](https://shopify.dev/docs/agents/profiles/auth-and-rate-limiting).
+[Auth and rate limiting](https://shopify.dev/docs/agents/profiles/auth-and-rate-limiting),
+[Authenticate your agent](https://shopify.dev/docs/agents/get-started/authentication).
 
 ## Check the store from a terminal (optional)
 

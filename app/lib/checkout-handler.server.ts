@@ -53,6 +53,8 @@ export interface HandleCheckoutOptions {
   shopDomain: string;
   /** Rate-limit key, e.g. the shopper's IP or the staff user. */
   clientKey: string;
+  /** Valid buyer IP for the Token tier (see buyer-ip.server.ts). Never logged. */
+  buyerIp?: string;
   deps?: CheckoutDeps;
 }
 
@@ -60,6 +62,7 @@ export async function handleCheckoutRequest({
   request,
   shopDomain,
   clientKey,
+  buyerIp,
   deps,
 }: HandleCheckoutOptions): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed();
@@ -84,7 +87,7 @@ export async function handleCheckoutRequest({
   }
 
   const resolved = deps ?? {
-    ucp: createChatDeps(shopDomain).ucp,
+    ucp: createChatDeps(shopDomain, buyerIp).ucp,
     rateLimiter: checkoutRateLimiter,
   };
   if (!resolved.rateLimiter.take(`${shopDomain}:${clientKey}`)) {

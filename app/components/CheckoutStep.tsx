@@ -338,13 +338,37 @@ export function CheckoutStep({
               Apply
             </button>
           </form>
-          {checkout.appliedDiscounts.map((d) => (
-            <p key={`${d.code}-${d.title}`} style={styles.applied}>
-              {d.code ? `${d.code} · ` : ""}
-              {d.title}
-              {d.amount ? ` · −${d.amount.formatted}` : ""}
-            </p>
-          ))}
+          {/* Codes as removable badges (like Shopify checkout); automatic
+              discounts as text. The amount is in the totals. */}
+          {checkout.appliedDiscounts.length > 0 && (
+            <div style={styles.badges}>
+              {checkout.appliedDiscounts.map((d) =>
+                d.code ? (
+                  <span key={`code-${d.code}`} style={styles.badge}>
+                    🏷︎ {d.code}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Remove ${d.code}`}
+                      onClick={() => {
+                        // Update replaces the checkout: no code removes it.
+                        setDiscountCode("");
+                        submit({ code: "" });
+                      }}
+                      style={styles.badgeRemove}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : (
+                  <p key={`auto-${d.title}`} style={styles.applied}>
+                    {d.title}
+                    {d.amount ? ` · −${d.amount.formatted}` : ""}
+                  </p>
+                ),
+              )}
+            </div>
+          )}
           {checkout.warnings.map((text) => (
             <p key={text} style={styles.warning}>
               {text}
@@ -464,6 +488,26 @@ const styles = {
   option: { display: "flex", gap: 8, alignItems: "center" },
   row: { display: "flex", gap: 8 },
   applied: { margin: 0, color: "#1d6b2f" },
+  badges: { display: "flex", flexWrap: "wrap", gap: 6 },
+  badge: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    padding: "3px 4px 3px 10px",
+    borderRadius: 6,
+    background: "#ededed",
+    fontWeight: 600,
+  },
+  badgeRemove: {
+    padding: "0 6px",
+    border: "none",
+    background: "none",
+    font: "inherit",
+    fontSize: 16,
+    lineHeight: 1,
+    color: "#6b6b6b",
+    cursor: "pointer",
+  },
   totals: { display: "grid", gap: 4, margin: 0 },
   totalRow: { display: "flex", justifyContent: "space-between" },
   bold: { fontWeight: 700 },

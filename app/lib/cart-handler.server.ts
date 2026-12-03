@@ -44,6 +44,8 @@ export interface HandleCartOptions {
   shopDomain: string;
   /** Rate-limit key, e.g. the shopper's IP or the staff user. */
   clientKey: string;
+  /** Valid buyer IP for the Token tier (see buyer-ip.server.ts). Never logged. */
+  buyerIp?: string;
   deps?: CartDeps;
 }
 
@@ -51,6 +53,7 @@ export async function handleCartRequest({
   request,
   shopDomain,
   clientKey,
+  buyerIp,
   deps,
 }: HandleCartOptions): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed();
@@ -72,7 +75,7 @@ export async function handleCartRequest({
   }
 
   const resolved = deps ?? {
-    ucp: createChatDeps(shopDomain).ucp,
+    ucp: createChatDeps(shopDomain, buyerIp).ucp,
     rateLimiter: cartRateLimiter,
   };
   if (!resolved.rateLimiter.take(`${shopDomain}:${clientKey}`)) {

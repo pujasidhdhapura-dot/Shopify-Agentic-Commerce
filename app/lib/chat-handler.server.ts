@@ -7,7 +7,12 @@
 import { randomUUID } from "node:crypto";
 import { chatRequestSchema } from "./chat-request.server";
 import { handleAgentTurn, type AgentReply } from "./agent-orchestrator.server";
-import { getEnv, isLlmConfigured, resolveAgentProfileUrl } from "./env.server";
+import {
+  getEnv,
+  isAgentTokenConfigured,
+  isLlmConfigured,
+  resolveAgentProfileUrl,
+} from "./env.server";
 import { createLlmClient, type LlmClient } from "./llm.server";
 import { logger } from "./logger.server";
 import { chatRateLimiter, type RateLimiter } from "./rate-limit.server";
@@ -16,6 +21,7 @@ import {
   UcpError,
   type UcpClient,
 } from "../services/ucp-client.server";
+import { sharedAgentTokenProvider } from "../services/agent-token.server";
 
 export type ChatErrorCode =
   | "cart_not_found"
@@ -63,14 +69,28 @@ export interface ChatDeps {
   rateLimiter: RateLimiter;
 }
 
-/** Builds real clients from the validated environment. */
-export function createChatDeps(shopDomain: string): ChatDeps {
+/**
+ * Builds real clients from the validated environment. With agent
+ * credentials and a valid buyer IP, store calls use the Token tier;
+ * otherwise the Anonymous tier.
+ */
+export function createChatDeps(shopDomain: string, buyerIp?: string): ChatDeps {
   const env = getEnv();
   return {
     ucp: createUcpClient({
       shopDomain,
       agentProfileUrl: resolveAgentProfileUrl(env),
       timeoutMs: env.UCP_REQUEST_TIMEOUT_MS,
+      auth:
+        buyerIp && isAgentTokenConfigured(env)
+          ? {
+              tokens: sharedAgentTokenProvider(
+                env.SHOPIFY_AGENT_CLIENT_ID!,
+                env.SHOPIFY_AGENT_CLIENT_SECRET!,
+              ),
+              buyerIp,
+            }
+          : undefined,
     }),
     llm: isLlmConfigured(env)
       ? createLlmClient({
@@ -90,6 +110,8 @@ export interface HandleChatOptions {
   shopDomain: string;
   /** Rate-limit key, e.g. the shopper's IP or the staff user. */
   clientKey: string;
+  /** Valid buyer IP for the Token tier (see buyer-ip.server.ts). Never logged. */
+  buyerIp?: string;
   deps?: ChatDeps;
 }
 
@@ -97,6 +119,7 @@ export async function handleChatRequest({
   request,
   shopDomain,
   clientKey,
+  buyerIp,
   deps,
 }: HandleChatOptions): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed();
@@ -117,7 +140,7 @@ export async function handleChatRequest({
     );
   }
 
-  const resolved = deps ?? createChatDeps(shopDomain);
+  const resolved = deps ?? createChatDeps(shopDomain, buyerIp);
   if (!resolved.rateLimiter.take(`${shopDomain}:${clientKey}`)) {
     return chatError(
       429,

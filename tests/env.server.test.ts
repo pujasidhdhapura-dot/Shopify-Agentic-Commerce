@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EnvValidationError,
+  isAgentTokenConfigured,
   isLlmConfigured,
   parseEnv,
   resolveAgentProfileUrl,
@@ -70,6 +71,25 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ ...validEnv, LLM_MODEL: "m" })).toThrow(
       /LLM_BASE_URL is required/,
     );
+  });
+
+  it("requires both agent credentials together and keeps them optional", () => {
+    expect(isAgentTokenConfigured(parseEnv(validEnv))).toBe(false);
+    expect(
+      isAgentTokenConfigured(
+        parseEnv({
+          ...validEnv,
+          SHOPIFY_AGENT_CLIENT_ID: "agent-id",
+          SHOPIFY_AGENT_CLIENT_SECRET: "agent-secret",
+        }),
+      ),
+    ).toBe(true);
+    expect(() =>
+      parseEnv({ ...validEnv, SHOPIFY_AGENT_CLIENT_ID: "agent-id" }),
+    ).toThrow(/SHOPIFY_AGENT_CLIENT_SECRET is required/);
+    expect(() =>
+      parseEnv({ ...validEnv, SHOPIFY_AGENT_CLIENT_SECRET: "agent-secret" }),
+    ).toThrow(/SHOPIFY_AGENT_CLIENT_ID is required/);
   });
 
   it("rejects remote http LLM URLs", () => {

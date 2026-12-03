@@ -4,6 +4,7 @@
  */
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
+import { buyerIpFrom } from "../lib/buyer-ip.server";
 import { handleCartRequest } from "../lib/cart-handler.server";
 import { methodNotAllowed } from "../lib/chat-handler.server";
 
@@ -17,5 +18,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     request,
     shopDomain: session.shop,
     clientKey: `admin:${session.id}`,
+    // Staff member's own IP: the admin panel acts for them as the buyer.
+    buyerIp: buyerIpFrom(request),
   });
 };
