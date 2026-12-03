@@ -155,17 +155,19 @@ shopify app dev --tunnel-url https://<your-ngrok-domain>:3000
 
 Phase 4 (checkout step):
 
-- `app/services/checkout.server.ts`: `prepareCheckout` finds
-  the cart's checkout with `create_checkout {cart_id}` (the same checkout
-  each time) and sends the email, shipping address, discount code and
+- `app/services/checkout.server.ts`: `prepareCheckout` creates the cart's
+  checkout once (`create_checkout {cart_id}`), then only updates it, and sends the email, shipping address, discount code and
   shipping choice with `update_checkout` (full replacement). It returns the
   store's status, shipping options, totals, discounts, messages and the
   mandatory `checkout_summary`. `complete_checkout` is never called.
 - `POST /api/checkout` (admin) and `POST /apps/agent/checkout` →
   `/proxy/checkout` (storefront), no AI involved. Rate limited to 20 steps
-  per 5 minutes per client. Each step is two store calls; the discount code
-  can be entered with the details and an unchanged code isn't re-sent
-  (Checkout MCP limits are tight: a 429 asked for a 6-minute wait).
+  per 5 minutes per client. The first step makes two checkout calls, later
+  steps one (plus a cart read). The discount code can be entered with the
+  details, and an unchanged code isn't re-sent. After a 429 the app waits
+  for the store's `Retry-After` before calling Checkout MCP again (Shopify
+  Support: retrying during the wait makes it longer; we saw 379 s grow to
+  2,475 s).
 - Agent profile declares `dev.ucp.shopping.checkout` plus the fulfillment and
   discount extensions.
 - Widget: `widget/agent-checkout.js`, loaded only when the shopper presses

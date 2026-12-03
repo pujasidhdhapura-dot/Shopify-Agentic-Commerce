@@ -38,6 +38,9 @@
     var L = ctx.labels || {};
     var el = ctx.el;
     var details = null; // In memory only; dropped on close.
+    // Created once, then only updated (fewer Checkout MCP calls). Contains
+    // the checkout's access key: memory only, never stored.
+    var checkoutId = null;
     var discountCode = "";
     var shipping = [];
     var busy = false;
@@ -77,6 +80,7 @@
 
     function close() {
       details = null;
+      checkoutId = null;
       box.remove();
       ctx.hide.forEach(function (node) {
         node.hidden = node.dataset.agentHidden === "true";
@@ -213,11 +217,13 @@
       var payload = { cartId: cart.id, details: details };
       if (discountCode) payload.discountCode = discountCode;
       if (shipping.length) payload.shipping = shipping;
+      if (checkoutId) payload.checkoutId = checkoutId;
       setBusy(true);
       ctx
         .postJson(ctx.endpoint, payload)
         .then(function (data) {
           setBusy(false);
+          checkoutId = data.checkoutId || null;
           showReview(data.checkout);
         })
         .catch(function (error) {
@@ -235,8 +241,29 @@
       body.textContent = "";
       shipping = [];
 
-      var errors = notices(checkout.errors, "agent-chat__checkout-errors");
-      if (errors) body.appendChild(errors);
+      if (checkout.status === "requires_escalation") {
+        // Not a failure: something (e.g. a checkout app) can only be done on
+        // the store's checkout page. Neutral note, store's reason below.
+        var note = el("div", "agent-chat__checkout-note-box");
+        note.setAttribute("role", "status");
+        note.appendChild(
+          el(
+            "p",
+            null,
+            label(
+              "escalation",
+              "A few final steps need to be completed on the store's secure checkout page.",
+            ),
+          ),
+        );
+        (checkout.errors || []).forEach(function (text) {
+          note.appendChild(el("p", "agent-chat__checkout-note", text));
+        });
+        body.appendChild(note);
+      } else {
+        var errors = notices(checkout.errors, "agent-chat__checkout-errors");
+        if (errors) body.appendChild(errors);
+      }
 
       (checkout.shippingGroups || []).forEach(function (group) {
         if (!group.options.length) return;

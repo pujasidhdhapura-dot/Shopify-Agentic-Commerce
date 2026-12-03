@@ -14,6 +14,7 @@ import {
   isVariantId,
   MAX_LINE_QUANTITY,
 } from "../services/cart.server";
+import { isCheckoutId } from "../services/checkout.server";
 
 export const MAX_MESSAGE_LENGTH = 4000;
 export const MAX_HISTORY_ITEMS = 20;
@@ -133,6 +134,11 @@ export const checkoutDetailsSchema = z.object({
 
 export const checkoutRequestSchema = z.object({
   cartId: cartIdSchema,
+  /** From the previous step's reply: later steps only update the checkout. */
+  checkoutId: z
+    .string()
+    .refine(isCheckoutId, "checkoutId must be a gid://shopify/Checkout/... ID")
+    .optional(),
   details: checkoutDetailsSchema,
   discountCode: optionalText(100).refine(
     (value) => !value || !/\p{Cc}/u.test(value),

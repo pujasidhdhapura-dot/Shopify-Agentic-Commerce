@@ -14,8 +14,9 @@
  * Behaviour confirmed on the dev store (2026-12-02):
  *   - `create_checkout {cart_id, line_items: []}` returns the cart's checkout:
  *     calling it again for the same cart returns the same checkout with the
- *     cart's current items. So the checkout is always found from the cart and
- *     its ID never leaves the server.
+ *     cart's current items. It ignores `buyer.email`, so the first step
+ *     also needs update_checkout. Later steps send the checkout ID back and
+ *     only call update_checkout (Shopify Support: create once, then update).
  *   - A new checkout is `incomplete` with error messages until it has a
  *     contact method and a delivery address.
  *   - `update_checkout` replaces the checkout (line items required), so every
@@ -32,7 +33,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { fromMinorUnits, type Money } from "../lib/money.server";
-import { isCartId, type Cart } from "./cart.server";
+import { CartError, getCart, isCartId, type Cart } from "./cart.server";
 import { UcpToolError, type UcpClient } from "./ucp-client.server";
 
 // --- Store links ---------------------------------------------------------------
@@ -151,7 +152,11 @@ export interface CheckoutView {
 }
 
 export type CheckoutErrorCode =
-  "cart_not_found" | "cart_empty" | "invalid_input" | "store_error";
+  | "cart_not_found"
+  | "checkout_not_found"
+  | "cart_empty"
+  | "invalid_input"
+  | "store_error";
 
 export class CheckoutError extends Error {
   readonly code: CheckoutErrorCode;
@@ -347,31 +352,44 @@ function destination(details: CheckoutDetails) {
 }
 
 /** The full update_checkout body (update replaces the checkout). */
-export function checkoutUpdate(
-  current: UcpCheckout,
-  input: CheckoutInput,
-): Record<string, unknown> {
-  const lines = (current.line_items ?? []).filter(
-    (line) => line.id && line.item?.id,
-  );
-  const lineIds = lines.map((line) => line.id!);
+/** A line to send in update_checkout: line IDs are the cart's line IDs. */
+export interface CheckoutLine {
+  id: string;
+  variantId: string;
+  quantity: number;
+}
 
-  // Only choices for groups the checkout actually has; the store checks the option.
-  const groupIds = new Set(
-    (current.fulfillment?.methods ?? [])
-      .flatMap((m) => m.groups ?? [])
-      .map((g) => g.id),
-  );
+/** Lines of a checkout response. */
+export function checkoutLines(checkout: UcpCheckout): CheckoutLine[] {
+  return (checkout.line_items ?? [])
+    .filter((line) => line.id && line.item?.id)
+    .map((line) => ({
+      id: line.id!,
+      variantId: line.item!.id!,
+      quantity: line.quantity ?? 1,
+    }));
+}
+
+/**
+ * The full update_checkout body (update replaces the checkout).
+ * `knownGroupIds`, when given, drops shipping choices for groups the
+ * checkout doesn't have; otherwise the store checks them.
+ */
+export function checkoutUpdate(
+  lines: CheckoutLine[],
+  input: CheckoutInput,
+  knownGroupIds?: Set<string>,
+): Record<string, unknown> {
   const groups = (input.shipping ?? [])
-    .filter((s) => groupIds.has(s.groupId))
+    .filter((s) => !knownGroupIds || knownGroupIds.has(s.groupId))
     .map((s) => ({ id: s.groupId, selected_option_id: s.optionId }));
 
   const { details } = input;
   return {
     line_items: lines.map((line) => ({
       id: line.id,
-      item: { id: line.item!.id },
-      quantity: line.quantity ?? 1,
+      item: { id: line.variantId },
+      quantity: line.quantity,
     })),
     buyer: {
       email: details.email,
@@ -384,7 +402,7 @@ export function checkoutUpdate(
       methods: [
         {
           type: "shipping",
-          line_item_ids: lineIds,
+          line_item_ids: lines.map((line) => line.id),
           destinations: [destination(details)],
           ...(groups.length ? { groups } : {}),
         },
@@ -412,6 +430,12 @@ async function callCheckoutTool(
       ) {
         throw new CheckoutError("cart_not_found", CART_NOT_FOUND);
       }
+      if (error.hasMessageCode("checkout_not_found")) {
+        throw new CheckoutError(
+          "checkout_not_found",
+          "This checkout no longer exists.",
+        );
+      }
       const reason = error.messages.find((m) => m.content)?.content;
       if (reason) {
         throw new CheckoutError(
@@ -429,38 +453,99 @@ async function callCheckoutTool(
 
 const CART_NOT_FOUND = "This cart no longer exists.";
 
+const CHECKOUT_ID_PATTERN =
+  /^gid:\/\/shopify\/Checkout\/[A-Za-z0-9_-]+(\?key=[A-Za-z0-9_-]+)?$/;
+
+/** Checkout IDs contain an access key: treat them like cart IDs. */
+export const isCheckoutId = (value: string) =>
+  value.length <= 512 && CHECKOUT_ID_PATTERN.test(value);
+
+export interface PreparedCheckout {
+  view: CheckoutView;
+  /** Sent back with the next step so it only needs update_checkout. */
+  checkoutId: string | null;
+}
+
 /**
- * Prepares the cart's checkout with the shopper's details: finds (or
- * creates) the checkout for the cart, then sends the details, discount code
- * and shipping choice. Returns the store's view of the checkout for review.
+ * Prepares the cart's checkout with the shopper's details, following
+ * Shopify's guidance: create the checkout once, then only update it.
+ *
+ *   - First step (no checkoutId): create_checkout {cart_id} + update_checkout
+ *     (create ignores the buyer email, confirmed 2026-12-02).
+ *   - Later steps (checkoutId from the previous reply): get_cart (Cart MCP,
+ *     looser limits) for the current items + update_checkout. One checkout
+ *     call. Falls back to the first-step path on `checkout_not_found`.
  */
 export async function prepareCheckout(
   client: UcpClient,
   cartId: string,
   input: CheckoutInput,
   shopDomain: string,
-): Promise<CheckoutView> {
+  checkoutId?: string | null,
+): Promise<PreparedCheckout> {
   if (!isCartId(cartId)) {
     throw new CheckoutError("cart_not_found", CART_NOT_FOUND);
   }
-  // Two store calls per step. Checkout MCP has tight limits (Retry-After
-  // of several minutes once exceeded), so there is no separate cart read:
-  // create_checkout returns the cart's checkout with its current items, or
-  // `cart_not_found` for an expired cart.
+
+  if (checkoutId && isCheckoutId(checkoutId)) {
+    let cart: Cart;
+    try {
+      cart = await getCart(client, cartId);
+    } catch (error) {
+      if (error instanceof CartError && error.code === "cart_not_found") {
+        throw new CheckoutError("cart_not_found", CART_NOT_FOUND);
+      }
+      throw error;
+    }
+    if (cart.lines.length === 0) {
+      throw new CheckoutError("cart_empty", "Your cart is empty.");
+    }
+    const lines = cart.lines.map((line) => ({
+      id: line.id,
+      variantId: line.variantId,
+      quantity: line.quantity,
+    }));
+    try {
+      const updated = await callCheckoutTool(client, "update_checkout", {
+        id: checkoutId,
+        checkout: checkoutUpdate(lines, input),
+      });
+      return {
+        view: mapCheckout(updated, shopDomain),
+        checkoutId: updated?.id ?? checkoutId,
+      };
+    } catch (error) {
+      if (!(
+        error instanceof CheckoutError && error.code === "checkout_not_found"
+      )) {
+        throw error;
+      }
+      // Expired or replaced: start again from the cart below.
+    }
+  }
+
   const current = await callCheckoutTool(client, "create_checkout", {
     checkout: { cart_id: cartId, line_items: [] },
   });
-  if (!current?.id) return mapCheckout(current, shopDomain);
-  const hasLines = (current.line_items ?? []).some(
-    (line) => line.id && line.item?.id,
-  );
-  if (!hasLines) {
+  if (!current?.id) {
+    return { view: mapCheckout(current, shopDomain), checkoutId: null };
+  }
+  const lines = checkoutLines(current);
+  if (lines.length === 0) {
     throw new CheckoutError("cart_empty", "Your cart is empty.");
   }
-
+  const groupIds = new Set(
+    (current.fulfillment?.methods ?? [])
+      .flatMap((m) => m.groups ?? [])
+      .map((g) => g.id)
+      .filter((id): id is string => Boolean(id)),
+  );
   const updated = await callCheckoutTool(client, "update_checkout", {
     id: current.id,
-    checkout: checkoutUpdate(current, input),
+    checkout: checkoutUpdate(lines, input, groupIds),
   });
-  return mapCheckout(updated, shopDomain);
+  return {
+    view: mapCheckout(updated, shopDomain),
+    checkoutId: updated?.id ?? current.id,
+  };
 }

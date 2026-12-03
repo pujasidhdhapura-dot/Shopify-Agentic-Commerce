@@ -19,7 +19,7 @@ import {
   UcpRateLimitedError,
   type UcpClient,
 } from "../app/services/ucp-client.server";
-import { CART_ID, fakeCartStore } from "./helpers";
+import { CART_ID, CHECKOUT_ID, fakeCartStore } from "./helpers";
 
 const TEST_SECRET = "test-app-proxy-secret";
 const SHOP = "dev-store.myshopify.com";
@@ -113,9 +113,10 @@ describe("handleCheckoutRequest", () => {
       discountCodes: ["SAVE10"],
       checkoutUrl: `https://${SHOP}/cart/c/abc123?key=xyz`,
     });
-    const text = JSON.stringify(body);
-    expect(text).not.toContain("checkoutkey");
-    expect(text).not.toContain("secretkey");
+    // The review has no IDs; the checkout ID comes back once, for the next step.
+    expect(JSON.stringify(body.checkout)).not.toMatch(/checkoutkey|secretkey/);
+    expect(body.checkoutId).toBe(CHECKOUT_ID);
+    expect(JSON.stringify(body)).not.toContain("secretkey");
     // Country is normalised; empty optional fields are dropped.
     const update = store.calls.at(-1)!.args.checkout as {
       fulfillment: { methods: Array<{ destinations: unknown[] }> };
@@ -230,6 +231,38 @@ describe("handleCheckoutRequest", () => {
       details: { ...DETAILS, phone: "9876543210" },
     });
     expect((await response.json()).error.message).toContain("+91");
+  });
+
+  it("only updates the checkout on later steps", async () => {
+    const { send, store } = await setup();
+    const first = await (
+      await send({ cartId: CART_ID, details: DETAILS })
+    ).json();
+    store.calls.length = 0;
+    const next = await send({
+      cartId: CART_ID,
+      checkoutId: first.checkoutId,
+      details: DETAILS,
+      discountCode: "SAVE10",
+    });
+    expect(next.status).toBe(200);
+    expect((await next.json()).checkout.appliedDiscounts).toHaveLength(1);
+    // One checkout call; the items come from Cart MCP.
+    expect(store.calls.map((c) => c.tool)).toEqual([
+      "get_cart",
+      "update_checkout",
+    ]);
+  });
+
+  it("rejects a checkout ID that isn't one", async () => {
+    const { send, store } = await setup();
+    const response = await send({
+      cartId: CART_ID,
+      checkoutId: "https://evil.example",
+      details: DETAILS,
+    });
+    expect(response.status).toBe(400);
+    expect(store.calls).toEqual([]);
   });
 
   it("rejects malformed JSON", async () => {

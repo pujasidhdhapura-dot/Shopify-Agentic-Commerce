@@ -101,6 +101,17 @@ declares `dev.ucp.shopping.checkout`, `dev.ucp.shopping.fulfillment` and
 - An unknown discount code is a `discount_code_invalid` warning.
 - `complete_checkout` isn't used: the Anonymous tier doesn't allow it, and
   the shopper pays on the store's checkout page (`continue_url`).
+- `create_checkout` accepts the address and discount codes but ignores
+  `buyer.email` (2026-12-02), so the first step is `create_checkout` +
+  `update_checkout`. Later steps call `update_checkout` with the checkout ID;
+  an unknown ID returns `checkout_not_found`.
+- The store's checkout settings decide required fields: this dev store
+  requires a first name (`delivery_first_name_required`, "Enter a first
+  name").
+- Rate limits (Anonymous tier): about a dozen checkout calls in 20 seconds
+  returned 429 with `Retry-After: 2475`. Shopify Support recommends the Token
+  tier with `Shopify-Buyer-IP`, Cart MCP for browsing and line changes, one
+  checkout per purchase, and no retries during `Retry-After`.
 - After deploying a profile change, Shopify may serve the old profile for a
   few minutes ("Tool not found").
 

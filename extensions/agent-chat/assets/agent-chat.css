@@ -488,3 +488,16 @@
   outline: 2px solid var(--agent-chat-accent);
   outline-offset: 2px;
 }
+
+.agent-chat__checkout-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--agent-chat-assistant-bg);
+}
+
+.agent-chat__checkout-note-box p {
+  margin: 0;
+}

@@ -47,7 +47,7 @@ async function setup() {
 describe("prepareCheckout", () => {
   it("finds the cart's checkout and sends the full details", async () => {
     const { store, ucp } = await setup();
-    const view = await prepareCheckout(
+    const { view } = await prepareCheckout(
       ucp,
       CART_ID,
       { details: DETAILS },
@@ -145,7 +145,7 @@ describe("prepareCheckout", () => {
 
   it("applies a valid discount code and reports an invalid one", async () => {
     const { ucp } = await setup();
-    const good = await prepareCheckout(
+    const { view: good } = await prepareCheckout(
       ucp,
       CART_ID,
       { details: DETAILS, discountCode: "save10" },
@@ -158,7 +158,7 @@ describe("prepareCheckout", () => {
       good.totals.find((t) => t.type === "discount")?.amount.formatted,
     ).toBe("₹70.00");
 
-    const bad = await prepareCheckout(
+    const { view: bad } = await prepareCheckout(
       ucp,
       CART_ID,
       { details: DETAILS, discountCode: "NOPE" },
@@ -172,7 +172,7 @@ describe("prepareCheckout", () => {
   it("selects a shipping option for a group the checkout has", async () => {
     const { store, ucp } = await setup();
     await prepareCheckout(ucp, CART_ID, { details: DETAILS }, SHOP);
-    const view = await prepareCheckout(
+    const { view } = await prepareCheckout(
       ucp,
       CART_ID,
       {
@@ -213,6 +213,80 @@ describe("prepareCheckout", () => {
     await expect(
       prepareCheckout(ucp, "not-a-cart", { details: DETAILS }, SHOP),
     ).rejects.toMatchObject({ code: "cart_not_found" });
+  });
+});
+
+describe("create once, then update", () => {
+  it("returns the checkout ID and uses one checkout call on later steps", async () => {
+    const { store, ucp } = await setup();
+    const first = await prepareCheckout(
+      ucp,
+      CART_ID,
+      { details: DETAILS },
+      SHOP,
+    );
+    expect(first.checkoutId).toBe(CHECKOUT_ID);
+    store.calls.length = 0;
+    const next = await prepareCheckout(
+      ucp,
+      CART_ID,
+      {
+        details: DETAILS,
+        shipping: [{ groupId: SHIPPING_GROUP_ID, optionId: "express" }],
+      },
+      SHOP,
+      first.checkoutId,
+    );
+    expect(store.calls.map((c) => c.tool)).toEqual([
+      "get_cart",
+      "update_checkout",
+    ]);
+    expect(next.view.shippingGroups[0].selectedOptionId).toBe("express");
+  });
+
+  it("follows cart changes on later steps", async () => {
+    const { ucp } = await setup();
+    const first = await prepareCheckout(
+      ucp,
+      CART_ID,
+      { details: DETAILS },
+      SHOP,
+    );
+    await addToCart(ucp, CART_ID, "gid://shopify/ProductVariant/21", 1);
+    const next = await prepareCheckout(
+      ucp,
+      CART_ID,
+      { details: DETAILS },
+      SHOP,
+      first.checkoutId,
+    );
+    expect(next.view.lines).toHaveLength(2);
+    expect(next.view.status).toBe("ready_for_complete");
+  });
+
+  it("starts again from the cart when the checkout no longer exists", async () => {
+    const { store, ucp } = await setup();
+    const next = await prepareCheckout(
+      ucp,
+      CART_ID,
+      { details: DETAILS },
+      SHOP,
+      "gid://shopify/Checkout/gone?key=old",
+    );
+    expect(store.calls.map((c) => c.tool)).toEqual([
+      "get_cart",
+      "update_checkout",
+      "create_checkout",
+      "update_checkout",
+    ]);
+    expect(next.checkoutId).toBe(CHECKOUT_ID);
+    expect(next.view.status).toBe("ready_for_complete");
+  });
+
+  it("ignores a malformed checkout ID and creates the checkout", async () => {
+    const { store, ucp } = await setup();
+    await prepareCheckout(ucp, CART_ID, { details: DETAILS }, SHOP, "nope");
+    expect(store.calls[0].tool).toBe("create_checkout");
   });
 });
 

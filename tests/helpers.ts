@@ -318,7 +318,16 @@ export function fakeCartStore(shopDomain = "dev-store.myshopify.com") {
           if (!cart || args.checkout.cart_id !== cart.id) return notFound();
           return rpcResult(checkoutView());
         case "update_checkout":
-          if (!cart || args.id !== CHECKOUT_ID) return notFound();
+          if (args.id !== CHECKOUT_ID) {
+            return rpcToolError([
+              {
+                type: "error",
+                code: "checkout_not_found",
+                content: "The requested checkout does not exist",
+              },
+            ]);
+          }
+          if (!cart) return notFound();
           checkoutState = args.checkout;
           return rpcResult(checkoutView());
         default:

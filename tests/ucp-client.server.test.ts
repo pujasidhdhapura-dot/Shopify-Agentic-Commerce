@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createUcpClient,
   parseRetryAfter,
+  toolGroup,
   UcpHttpError,
   UcpRateLimitedError,
   UcpToolError,
@@ -21,6 +22,7 @@ function client(fetchImpl: typeof fetch, extra = {}) {
     agentProfileUrl: PROFILE,
     fetch: fetchImpl,
     sleep: async () => {},
+    cooldowns: new Map(),
     ...extra,
   });
 }
@@ -220,6 +222,69 @@ describe("createUcpClient", () => {
     });
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/SECRET|secret=1/);
     warn.mockRestore();
+  });
+
+  it("stops calling the store until Retry-After has passed", async () => {
+    let time = 1_000_000;
+    const cooldowns = new Map<string, number>();
+    const fetchMock = vi.fn(async () =>
+      fetchMock.mock.calls.length === 1
+        ? new Response(null, { status: 429, headers: { "Retry-After": "379" } })
+        : rpcResult({ id: "x" }),
+    );
+    const ucp = client(fetchMock as typeof fetch, {
+      cooldowns,
+      now: () => time,
+    });
+
+    await expect(ucp.callTool("create_checkout", {})).rejects.toBeInstanceOf(
+      UcpRateLimitedError,
+    );
+    // Same MCP server (checkout) during the wait: no request, remaining time.
+    time += 60_000;
+    const blocked = (await ucp
+      .callTool("update_checkout", {})
+      .catch((e: unknown) => e)) as UcpRateLimitedError;
+    expect(blocked).toBeInstanceOf(UcpRateLimitedError);
+    expect(blocked.retryAfterMs).toBe(319_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Other servers (cart) aren't blocked.
+    await ucp.callTool("get_cart", {});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // After the wait, checkout calls go through again.
+    time += 320_000;
+    await ucp.callTool("update_checkout", {});
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps waits separate per shop", async () => {
+    const cooldowns = new Map<string, number>();
+    const limited = vi.fn(
+      async () =>
+        new Response(null, { status: 429, headers: { "Retry-After": "60" } }),
+    );
+    await client(limited as typeof fetch, { cooldowns })
+      .callTool("create_checkout", {})
+      .catch(() => undefined);
+    const ok = vi.fn(async () => rpcResult({ id: "x" }));
+    await createUcpClient({
+      shopDomain: "other-store.myshopify.com",
+      agentProfileUrl: PROFILE,
+      fetch: ok as typeof fetch,
+      cooldowns,
+    }).callTool("create_checkout", {});
+    expect(ok).toHaveBeenCalledTimes(1);
+  });
+
+  it("groups tools by MCP server", () => {
+    expect(toolGroup("create_checkout")).toBe("checkout");
+    expect(toolGroup("update_checkout")).toBe("checkout");
+    expect(toolGroup("get_cart")).toBe("cart");
+    expect(toolGroup("search_catalog")).toBe("catalog");
+    expect(toolGroup("get_product")).toBe("catalog");
+    expect(toolGroup("ask_business")).toBe("ask_business");
   });
 
   it("reports timeouts and network failures as UcpHttpError", async () => {

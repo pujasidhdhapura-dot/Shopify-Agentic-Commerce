@@ -5,9 +5,9 @@
  *   - /api/checkout          (admin test panel)  -> authenticate.admin
  *   - /apps/agent/checkout   (storefront widget) -> authenticate.public.appProxy
  *
- * Body: {cartId, details: {email, lastName, address1, city, country, …},
- *        discountCode?, shipping?: [{groupId, optionId}]}
- * Reply: {status: "ok", checkout: CheckoutView}
+ * Body: {cartId, checkoutId?, details: {email, lastName, address1, city,
+ *        country, …}, discountCode?, shipping?: [{groupId, optionId}]}
+ * Reply: {status: "ok", checkout: CheckoutView, checkoutId}
  *
  * The body holds the shopper's personal data and the cart's access key:
  * nothing from it is logged, stored or sent anywhere but the store.
@@ -35,6 +35,11 @@ import {
 export interface CheckoutSuccessBody {
   status: "ok";
   checkout: CheckoutView;
+  /**
+   * Contains the checkout's access key, like the cart ID: the browser keeps
+   * it for the step and sends it back; never logged or shown to the model.
+   */
+  checkoutId: string | null;
 }
 
 export interface CheckoutDeps {
@@ -91,15 +96,20 @@ export async function handleCheckoutRequest({
     );
   }
 
-  const { cartId, ...input } = parsed.data;
+  const { cartId, checkoutId, ...input } = parsed.data;
   try {
-    const checkout = await prepareCheckout(
+    const prepared = await prepareCheckout(
       resolved.ucp,
       cartId,
       input,
       shopDomain,
+      checkoutId,
     );
-    const body: CheckoutSuccessBody = { status: "ok", checkout };
+    const body: CheckoutSuccessBody = {
+      status: "ok",
+      checkout: prepared.view,
+      checkoutId: prepared.checkoutId,
+    };
     return Response.json(body, {
       status: 200,
       headers: { "Cache-Control": "no-store" },

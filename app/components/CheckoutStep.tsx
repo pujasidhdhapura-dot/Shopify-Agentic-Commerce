@@ -135,6 +135,8 @@ export function CheckoutStep({
 }: CheckoutStepProps) {
   const [details, setDetails] = useState<Details>({ country: "IN" });
   const [checkout, setCheckout] = useState<CheckoutView | null>(null);
+  // Created once, then only updated (fewer Checkout MCP calls).
+  const [checkoutId, setCheckoutId] = useState<string | null>(null);
   const [editing, setEditing] = useState(true);
   const [discountCode, setDiscountCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -160,12 +162,17 @@ export function CheckoutStep({
     setBusy(true);
     setError(null);
     try {
-      const data = await post<{ checkout: CheckoutView }>(endpoint, {
+      const data = await post<{
+        checkout: CheckoutView;
+        checkoutId: string | null;
+      }>(endpoint, {
         cartId,
+        ...(checkoutId ? { checkoutId } : {}),
         details: cleaned,
         ...(code ? { discountCode: code } : {}),
         ...(shipping.length ? { shipping } : {}),
       });
+      setCheckoutId(data.checkoutId);
       setCheckout(data.checkout);
       setEditing(false);
     } catch (caught) {
@@ -254,12 +261,27 @@ export function CheckoutStep({
         </form>
       ) : (
         <div style={styles.form}>
-          {checkout.errors.length > 0 && (
-            <ul role="alert" style={styles.error}>
+          {checkout.status === "requires_escalation" ? (
+            // Not a failure: finish on the store's checkout page.
+            <div role="status" style={styles.noteBox}>
+              <p style={{ margin: 0 }}>
+                A few final steps need to be completed on the store&apos;s
+                secure checkout page.
+              </p>
               {checkout.errors.map((text) => (
-                <li key={text}>{text}</li>
+                <p key={text} style={styles.note}>
+                  {text}
+                </p>
               ))}
-            </ul>
+            </div>
+          ) : (
+            checkout.errors.length > 0 && (
+              <ul role="alert" style={styles.error}>
+                {checkout.errors.map((text) => (
+                  <li key={text}>{text}</li>
+                ))}
+              </ul>
+            )
           )}
 
           {checkout.shippingGroups
@@ -392,6 +414,13 @@ const styles = {
   },
   form: { display: "grid", gap: 8, maxWidth: 420 },
   note: { margin: 0, color: "#6d7175" },
+  noteBox: {
+    display: "grid",
+    gap: 4,
+    padding: "8px 12px",
+    borderRadius: 8,
+    background: "#f1f2f4",
+  },
   field: { display: "grid", gap: 2, color: "#6d7175" },
   input: {
     padding: "6px 10px",

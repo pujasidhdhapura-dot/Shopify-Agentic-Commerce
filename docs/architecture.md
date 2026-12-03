@@ -88,12 +88,20 @@ or `{ action: "update", cartId, lineId, quantity }` (0 removes). Reply:
 `{ status: "ok", cart }` with lines, totals, store warnings and a
 `checkoutUrl`. An expired cart returns 404 `cart_not_found`.
 
-Checkout request: `{ cartId, details: { email, lastName, address1, city, country, phone?, firstName?, address2?, region?, postalCode? }, discountCode?, shipping?: [{ groupId, optionId }] }`.
-Reply: `{ status: "ok", checkout }` with `status`, `totals` (the store's
-labels), `discountCodes`, `appliedDiscounts`, `shippingGroups`, `errors`,
-`warnings`, `summary` (must be shown) and `checkoutUrl`. It contains no
-checkout or cart ID and none of the shopper's details. Errors: 404
-`cart_not_found`, 422 `cart_empty` / `checkout_error`, 429, 503.
+Checkout request: `{ cartId, checkoutId?, details: { email, lastName, address1, city, country, phone?, firstName?, address2?, region?, postalCode? }, discountCode?, shipping?: [{ groupId, optionId }] }`.
+Reply: `{ status: "ok", checkout, checkoutId }`. `checkout` has `status`,
+`totals` (the store's labels), `discountCodes`, `appliedDiscounts`,
+`shippingGroups`, `errors`, `warnings`, `summary` (must be shown) and
+`checkoutUrl`, and no IDs or shopper details. The first step creates the
+checkout (`create_checkout` + `update_checkout`); the browser keeps
+`checkoutId` in memory for the step, so later steps only call
+`get_cart` + `update_checkout`. Errors: 404 `cart_not_found`, 422
+`cart_empty` / `checkout_error`, 429, 503 (with the store's `Retry-After`).
+
+After a 429 the UCP client remembers the store's `Retry-After` per shop and
+MCP server (checkout, cart, catalog) and fails calls in that window without
+reaching the store; Shopify Support confirmed that retrying during the wait
+makes it longer.
 
 ## UCP / MCP integration
 
@@ -144,7 +152,9 @@ See [ucp-setup.md](ucp-setup.md) for setup and verification.
 8. **The cart ID stays out of the model and the logs.** It contains the
    cart's access key. The browser holds it, the server attaches it to UCP
    calls, and the model sees only item titles, variant IDs, quantities and
-   totals. The checkout ID never leaves the server.
+   totals. The checkout ID (also an access key) is handled the same way:
+   kept in the browser's memory only for the checkout step, never stored,
+   logged or shown to the model.
 9. **Shopper details go only to the store.** The checkout step's email,
    name, phone and address are posted to the checkout endpoint and passed
    to the store's UCP checkout. They are never sent to the model, logged,

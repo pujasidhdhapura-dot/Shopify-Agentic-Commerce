@@ -27,7 +27,35 @@ export interface UcpClientConfig {
   maxRetryAfterMs?: number;
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
+  /** Where Retry-After waits are remembered. Defaults to one shared per process. */
+  cooldowns?: Cooldowns;
+  now?: () => number;
 }
+
+/**
+ * Remembers until when the store asked us to stop calling (Retry-After on
+ * HTTP 429), per shop and MCP server. Shopify Support (2026-12-02): retrying
+ * during the wait made the wait grow (379 s, then 2,475 s), so calls in that
+ * window fail at once without reaching the store.
+ *
+ * In memory: fine for one server process. Several instances would need a
+ * shared store. With the Token tier, limits may be per buyer; then the key
+ * should include the buyer.
+ */
+export type Cooldowns = Map<string, number>;
+
+export const sharedCooldowns: Cooldowns = new Map();
+
+/** Tools of the same MCP server share a limit (e.g. all checkout tools). */
+export function toolGroup(tool: string): string {
+  if (tool.endsWith("_checkout")) return "checkout";
+  if (tool.endsWith("_cart")) return "cart";
+  if (tool.endsWith("_catalog") || tool === "get_product") return "catalog";
+  return tool;
+}
+
+/** Used when a 429 has no usable Retry-After. */
+const DEFAULT_COOLDOWN_MS = 60_000;
 
 export interface UcpClient {
   /**
@@ -180,6 +208,18 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
   const doFetch = config.fetch ?? fetch;
   const timeoutMs = config.timeoutMs ?? 10_000;
   const maxRetryAfterMs = config.maxRetryAfterMs ?? 5_000;
+  const cooldowns = config.cooldowns ?? sharedCooldowns;
+  const now = config.now ?? Date.now;
+  const cooldownKey = (tool: string) =>
+    `${config.shopDomain.toLowerCase()}:${toolGroup(tool)}`;
+
+  /** Remembers the wait and returns the error to throw. */
+  function rateLimited(tool: string, retryAfterMs: number | undefined) {
+    const waitMs = retryAfterMs ?? DEFAULT_COOLDOWN_MS;
+    const key = cooldownKey(tool);
+    cooldowns.set(key, Math.max(cooldowns.get(key) ?? 0, now() + waitMs));
+    return new UcpRateLimitedError(waitMs);
+  }
   const sleep =
     config.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -234,6 +274,17 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
         },
       });
 
+      // Still inside the store's Retry-After window: don't call again.
+      const blockedUntil = cooldowns.get(cooldownKey(name)) ?? 0;
+      const remainingMs = blockedUntil - now();
+      if (remainingMs > 0) {
+        logger.debug("ucp.rate_limited.skipped", {
+          tool: name,
+          remainingMs,
+        });
+        throw new UcpRateLimitedError(remainingMs);
+      }
+
       const started = Date.now();
       let response = await post(name, body);
 
@@ -243,14 +294,15 @@ export function createUcpClient(config: UcpClientConfig): UcpClient {
           response.headers.get("Retry-After"),
         );
         if (retryAfterMs === undefined || retryAfterMs > maxRetryAfterMs) {
-          throw new UcpRateLimitedError(retryAfterMs);
+          throw rateLimited(name, retryAfterMs);
         }
         logger.warn("ucp.rate_limited.retrying", { tool: name, retryAfterMs });
         await sleep(retryAfterMs);
         response = await post(name, body);
         if (response.status === 429) {
           logRateLimited(name, response);
-          throw new UcpRateLimitedError(
+          throw rateLimited(
+            name,
             parseRetryAfter(response.headers.get("Retry-After")),
           );
         }
